@@ -239,8 +239,7 @@ double EditorView::sticky_height_at(double pos) const {
 
 int EditorView::line_at_y(double y) const {
   if (segs_.empty() || lh_ <= 0) return -1;
-  const double y0 = y - sticky_height_at(visual_scroll_pos());
-  const int vis = static_cast<int>(std::floor(visual_scroll_pos() + (y0 - top_) / lh_));
+  const int vis = static_cast<int>(std::floor(visual_scroll_pos() + (y - top_) / lh_));
   if (vis < 0 || vis >= static_cast<int>(segs_.size())) return -1;
   return segs_[static_cast<size_t>(vis)].row;
 }
@@ -781,42 +780,64 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   rebuild_segs();
   const int total_v = visual_total();
   if (scroll_animating_) {
-    // 指数阻尼趋近目标行：连续滚轮时不重置初速，避免每格重算立方缓动导致的一顿一顿手感。
+    // 精确解析解临界阻尼弹簧（C1 速度连续，无脉冲尖峰与回弹）：
+    // 连续滚轮时保留当前速度 scroll_vel_，把多格脉冲融合成匀速滑行。
     const auto now = std::chrono::steady_clock::now();
-    const double raw_dt =
-        std::chrono::duration<double, std::milli>(now - scroll_anim_start_).count();
+    double raw_dt = 0.0;
+    if (external_anim_dt_ms_ >= 0.0) {
+      raw_dt = external_anim_dt_ms_;
+      external_anim_dt_ms_ = -1.0;
+    } else {
+      raw_dt = std::chrono::duration<double, std::milli>(now - scroll_anim_start_).count();
+    }
     scroll_anim_start_ = now;
     if (raw_dt >= 120.0) {
       draw_scroll_ = scroll_pos_;
+      scroll_vel_ = 0.0;
       scroll_animating_ = false;
     } else {
-      const double dt_ms = std::max(1.0, raw_dt);
-      const double alpha = 1.0 - std::exp(-dt_ms / 24.0);
-      draw_scroll_ += (scroll_pos_ - draw_scroll_) * alpha;
-      if (std::abs(scroll_pos_ - draw_scroll_) < 0.015) {
+      const double dt = std::max(1.0, raw_dt) * 0.001;
+      constexpr double kOmega = 30.0;
+      const double x0 = draw_scroll_ - scroll_pos_;
+      const double v0 = scroll_vel_;
+      const double e = std::exp(-kOmega * dt);
+      const double c2 = v0 + kOmega * x0;
+      const double x = (x0 + c2 * dt) * e;
+      const double v = (c2 - kOmega * (x0 + c2 * dt)) * e;
+      draw_scroll_ = scroll_pos_ + x;
+      scroll_vel_ = v;
+      if (std::abs(x) < 0.005 && std::abs(v) < 0.05) {
         draw_scroll_ = scroll_pos_;
+        scroll_vel_ = 0.0;
         scroll_animating_ = false;
       }
     }
   } else {
+    external_anim_dt_ms_ = -1.0;
+    scroll_vel_ = 0.0;
     draw_scroll_ = scroll_pos_;
   }
+  const double dpr = std::max(1.0, p.pixel_scale());
   const double raw_pos =
       std::clamp(draw_scroll_, 0.0, static_cast<double>(std::max(0, total_v - 1)));
-  const double snapped_px = std::round(raw_pos * lh_);
+  // 按设备像素格对齐滚动偏移：在 1.25x / 1.5x / 2x 缩放下 scroll_copy 位移严格是整数物理像素。
+  const double snapped_px = std::round(raw_pos * lh_ * dpr) / dpr;
   const double pos = lh_ > 0.0 ? snapped_px / lh_ : raw_pos;
   const int top_i = static_cast<int>(std::floor(pos));
   const double sub = pos - static_cast<double>(top_i);
-  const std::vector<int> sticky = sticky_rows(pos);
+  const std::vector<int>& sticky = cached_sticky_rows_at(pos);
   const double sticky_h = static_cast<double>(sticky.size()) * lh_;
+  const double prev_sticky_h = static_cast<double>(cached_sticky_rows_.size()) * lh_;
+  const bool sticky_changed = (sticky != cached_sticky_rows_);
+  const double copy_top = std::max(sticky_h, prev_sticky_h);
   const int cover_rows =
       lh_ > 0.0
           ? std::max(rows_ + 1,
-                     static_cast<int>(std::ceil((editor_h - (top_ + sticky_h - sub * lh_)) / lh_)))
+                     static_cast<int>(std::ceil((editor_h - (top_ - sub * lh_)) / lh_)))
           : (rows_ + 1);
   const int shown = std::min(cover_rows, total_v - top_i);
   const bool state_unchanged =
-      scroll_cache_valid_ && status_h_ <= 0.0 && sticky == cached_sticky_rows_ &&
+      scroll_cache_valid_ && status_h_ <= 0.0 &&
       cached_w_ == w_ && cached_h_ == h_ && cached_doc_ver_ == doc_.version() &&
       cached_spans_ver_ == spans_version_ && cached_folds_ver_ == folds_version_ &&
       cached_fold_rev_ == fold_rev_ && cached_cursor_ == cur && cached_anchor_ == anchor_ &&
@@ -836,17 +857,23 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   const double dy_px = cached_scroll_px_ - snapped_px;
   bool blit_mode = false;
   Rect dirty_strip{};
-  const Rect scroll_box{0, sticky_h, scroll_x_end, std::max(0.0, editor_h - sticky_h)};
+  Rect stale_sticky_band{};
+  // 冻结层数变化时仅把新旧冻结区并集 [0, copy_top) 标脏重绘，正文区继续走 scroll_copy，
+  // 避免每次跨过 def / for 作用域边界就退化成全编辑区重绘。
+  const Rect scroll_box{0, copy_top, scroll_x_end, std::max(0.0, editor_h - copy_top)};
   if (allow_scroll_blit && state_unchanged && scroll_box.h > 4.0 &&
       std::abs(dy_px) < scroll_box.h - 4.0) {
-    if (dy_px == 0.0) {
+    if (dy_px == 0.0 && !sticky_changed) {
       // 亚像素滚动尚未跨越整像素边界（pos/minimap/scrollbar 与上一帧完全一致），零绘制零交换。
       last_frame_update_ = FrameUpdate{};
       return;
-    } else if (p.scroll_copy(scroll_box, dy_px)) {
+    } else if (dy_px == 0.0 || p.scroll_copy(scroll_box, dy_px)) {
       blit_mode = true;
+      if (sticky_changed && copy_top > 0.0 && scroll_x_end > 0.0) {
+        stale_sticky_band = Rect{0, 0, scroll_x_end, std::min(editor_h, copy_top)};
+      }
       // 脏条带按整行边界外扩，绝不从文字字形腰部横切（避免半新半旧像素拼接割裂）。
-      const double y_base = top_ + sticky_h - sub * lh_;
+      const double y_base = top_ - sub * lh_;
       if (dy_px < 0.0) {
         const double sh = std::min(editor_h, std::abs(dy_px) + top_ + 2.0);
         const double raw_top = std::max(0.0, editor_h - sh);
@@ -855,23 +882,29 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
         const double snap_top = std::min(
             raw_top, std::max(0.0, std::floor(y_base + static_cast<double>(first_i) * lh_)));
         dirty_strip = Rect{0, snap_top, scroll_x_end, editor_h - snap_top};
-      } else {
-        const double raw_top = sticky_h;
-        const double raw_bot = std::min(editor_h, sticky_h + std::abs(dy_px) + top_ + 2.0);
+      } else if (dy_px > 0.0) {
+        const double raw_top = copy_top;
+        const double raw_bot = std::min(editor_h, copy_top + std::abs(dy_px) + top_ + 2.0);
         const int first_i =
             std::max(0, static_cast<int>(std::floor((raw_top - y_base) / lh_)));
         const int last_i =
             std::max(first_i, static_cast<int>(std::floor((raw_bot - y_base) / lh_)));
-        const double snap_top = sticky_h <= 0.0
-                                    ? 0.0
-                                    : std::min(raw_top,
-                                               std::max(0.0, std::floor(y_base + first_i * lh_)));
+        // 冻结行未变时跳过重绘 [0, copy_top)，dirty_strip 不得越过 copy_top 上探擦掉冻结头底边。
+        const double snap_top =
+            copy_top <= 0.0 ? 0.0
+                            : (sticky_changed
+                                   ? std::min(raw_top,
+                                              std::max(0.0, std::floor(y_base + first_i * lh_)))
+                                   : copy_top);
         const double snap_bot = std::max(
             raw_bot, std::min(editor_h, std::ceil(y_base + static_cast<double>(last_i + 1) * lh_)));
         dirty_strip = Rect{0, snap_top, scroll_x_end, std::max(0.0, snap_bot - snap_top)};
       }
     }
   }
+  const auto in_band = [&](const Rect& band, double y) {
+    return !band.empty() && !(y + lh_ + lh_ <= band.y || y - lh_ >= band.bottom());
+  };
 
   p.save();
   p.clip({0, 0, static_cast<double>(w_), static_cast<double>(h_)});
@@ -988,15 +1021,14 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   };
 
   // 第一遍：当前行底色 + 行号（裁剪在编辑区高度内，防止末尾半行溢出到状态栏）
-  if (!blit_mode || !dirty_strip.empty()) {
+  auto draw_pass1_band = [&](const Rect& band, bool is_full) {
     p.save();
-    p.clip(blit_mode ? dirty_strip : Rect{0, 0, static_cast<double>(w_), editor_h});
+    p.clip(band);
     for (int i = 0; i < shown; ++i) {
-      const double y = top_ + sticky_h - sub * lh_ + static_cast<double>(i) * lh_;
+      const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
       // 脏条带重绘时连带裁剪绘制上下相邻一行：某些 CJK 回退字体的字形/抗锯齿会
       // 轻微溢出本行盒，只画条带内整行会在条带边界切掉邻行字形造成像素差异。
-      if (blit_mode && (y + lh_ + lh_ <= dirty_strip.y || y - lh_ >= dirty_strip.bottom()))
-        continue;
+      if (!is_full && !in_band(band, y)) continue;
       const Seg& sg = segs_[static_cast<size_t>(top_i + i)];
       const int r = sg.row;
       const bool head = sg.begin == doc_.line_begin(r);
@@ -1023,6 +1055,21 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       draw_gutter_marks(r, y);
     }
     p.restore();
+  };
+  if (!blit_mode) {
+    draw_pass1_band(Rect{0, 0, static_cast<double>(w_), editor_h}, true);
+  } else {
+    if (!stale_sticky_band.empty()) {
+      p.fill(stale_sticky_band, t.window);
+      const double gw = std::min(gutter_, stale_sticky_band.w);
+      if (gw > 0) p.fill({0, 0, gw, stale_sticky_band.h}, t.sidebar);
+      if (gutter_ < stale_sticky_band.w)
+        p.fill({gutter_, 0, 1, stale_sticky_band.h}, t.hairline);
+      draw_pass1_band(stale_sticky_band, false);
+    }
+    if (!dirty_strip.empty()) {
+      draw_pass1_band(dirty_strip, false);
+    }
   }
 
   // 光标所在标识符的其他出现处，套个淡框（VS Code 的 occurrencesHighlight，默认开）
@@ -1054,12 +1101,9 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   }
 
   // 第二遍：选区 + 文本 + 光标
-  if (!blit_mode || !dirty_strip.empty()) {
+  auto draw_pass2_band = [&](const Rect& band, bool is_full) {
     p.save();
-    p.clip(blit_mode
-               ? Rect{gutter_ + 1.0, dirty_strip.y,
-                      std::max(0.0, dirty_strip.w - gutter_ - 1.0), dirty_strip.h}
-               : Rect{gutter_ + 1.0, 0, static_cast<double>(w_) - gutter_ - 1.0 - mm, editor_h});
+    p.clip(band);
     p.begin_text_batch();
     bool cursor_visible = false;
     double cursor_x = 0;
@@ -1072,19 +1116,18 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
       const double min_bx = std::min(b1_x, b2_x);
       if (min_bx >= content_x + adv_ * 0.5) {
         const double gy1 =
-            top_ + sticky_h - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
-        const double gy2 = top_ + sticky_h - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
+            top_ - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_ + lh_ * 0.9;
+        const double gy2 = top_ - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
         if (gy2 > gy1) {
           p.fill({min_bx + adv_ * 0.45, gy1, 1, gy2 - gy1}, t.text_tertiary.with_alpha(0.35));
         }
       }
     }
     for (int i = 0; i < shown; ++i) {
-      const double y = top_ + sticky_h - sub * lh_ + static_cast<double>(i) * lh_;
+      const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
       // 脏条带重绘时连带裁剪绘制上下相邻一行：某些 CJK 回退字体的字形/抗锯齿会
       // 轻微溢出本行盒，只画条带内整行会在条带边界切掉邻行字形造成像素差异。
-      if (blit_mode && (y + lh_ + lh_ <= dirty_strip.y || y - lh_ >= dirty_strip.bottom()))
-        continue;
+      if (!is_full && !in_band(band, y)) continue;
       const Seg& sg = segs_[static_cast<size_t>(top_i + i)];
       const int r = sg.row;
       const bool head = sg.begin == doc_.line_begin(r);
@@ -1229,39 +1272,66 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     {
       const Color c = t.text_secondary.with_alpha(0.5);
       if (b1_seg >= top_i && b1_seg < top_i + shown) {
-        const double y = top_ + sticky_h - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_;
+        const double y = top_ - sub * lh_ + static_cast<double>(b1_seg - top_i) * lh_;
         p.frame({b1_x - 1, y, adv_ + 1, lh_}, c, 1);
       }
       if (b2_seg >= top_i && b2_seg < top_i + shown) {
-        const double y = top_ + sticky_h - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
+        const double y = top_ - sub * lh_ + static_cast<double>(b2_seg - top_i) * lh_;
         p.frame({b2_x - 1, y, adv_ + 1, lh_}, c, 1);
       }
     }
     p.restore();
+  };
+  if (!blit_mode) {
+    draw_pass2_band(
+        Rect{gutter_ + 1.0, 0, static_cast<double>(w_) - gutter_ - 1.0 - mm, editor_h}, true);
+  } else {
+    if (!stale_sticky_band.empty()) {
+      draw_pass2_band(Rect{gutter_ + 1.0, stale_sticky_band.y,
+                           std::max(0.0, stale_sticky_band.w - gutter_ - 1.0),
+                           stale_sticky_band.h},
+                      false);
+    }
+    if (!dirty_strip.empty()) {
+      draw_pass2_band(Rect{gutter_ + 1.0, dirty_strip.y,
+                           std::max(0.0, dirty_strip.w - gutter_ - 1.0), dirty_strip.h},
+                      false);
+    }
   }
 
-  // 增量平移帧中，滚动条与缩略图区域必须自己清底再画，避免旧滑块残影；
-  // 同时把落在滚动条带内的当前行/调试行高光尾段补齐，与整帧重绘像素完全一致。
+  // 增量平移帧中，滚动条与缩略图区域必须自己清底再画，避免半透明滚动条滑块反复叠加残影；
+  // 同时把落在滚动条带内的当前行/调试行高光尾段与粘性头右端底色/分隔线补齐，与整帧重绘像素完全一致。
   if (blit_mode && scroll_x_end < static_cast<double>(w_)) {
-    p.fill({scroll_x_end, 0, static_cast<double>(w_) - scroll_x_end, editor_h}, t.window);
-    const double band_w = static_cast<double>(w_) - mm - scroll_x_end;
-    if (band_w > 0.0) {
+    const double right_w = static_cast<double>(w_) - mm - scroll_x_end;
+    if (right_w > 0.0) {
+      p.fill({scroll_x_end, 0, right_w, editor_h}, t.window);
       p.save();
-      p.clip({scroll_x_end, 0, band_w, editor_h});
+      p.clip({scroll_x_end, 0, right_w, editor_h});
       for (int i = 0; i < shown; ++i) {
         const int r = segs_[static_cast<size_t>(top_i + i)].row;
         if (r != row_ && r != debug_row_) continue;
-        const double y = top_ + sticky_h - sub * lh_ + static_cast<double>(i) * lh_;
-        if (r == row_) p.fill({scroll_x_end, y, band_w, lh_}, t.elevated);
+        const double y = top_ - sub * lh_ + static_cast<double>(i) * lh_;
+        if (r == row_) p.fill({scroll_x_end, y, right_w, lh_}, t.elevated);
         if (r == debug_row_)
-          p.fill({scroll_x_end, y, band_w, lh_}, t.syntax_type.with_alpha(0.22));
+          p.fill({scroll_x_end, y, right_w, lh_}, t.syntax_type.with_alpha(0.22));
+      }
+      if (!sticky_changed && !sticky.empty()) {
+        double sy = 0;
+        for (const int r : sticky) {
+          p.fill({scroll_x_end, sy, right_w, lh_}, r == row_ ? t.elevated : t.window);
+          if (r == debug_row_)
+            p.fill({scroll_x_end, sy, right_w, lh_}, t.syntax_type.with_alpha(0.22));
+          p.fill({scroll_x_end, sy + lh_ - 1, right_w, 1}, t.hairline);
+          sy += lh_;
+        }
       }
       p.restore();
     }
   }
 
   // 粘性滚动：把外层作用域的起始行固定在顶部（最多 3 行），连同左侧行号一起冻结。
-  if (!sticky.empty()) {
+  // 增量平移帧中若冻结行列表未变，[0, sticky_h) 未受 scroll_copy 影响，直接跳过重绘与上传。
+  if (!sticky.empty() && (!blit_mode || sticky_changed)) {
     const double sw = static_cast<double>(w_) - gutter_ - 1 - mm;
     const double total_w = gutter_ + 1 + sw;
     p.save();
@@ -1289,67 +1359,82 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
   }
 
   // 缩略图：短文件静止铺开；超长文件按比例同步滚动缩略图内容与视口框，避免框滑出屏幕。
+  bool mm_dirty = false;
   if (mm > 0 && total > 1) {
-    const Rect map{static_cast<double>(w_) - mm, 0, mm, editor_h};
-    p.fill(map, t.window);
-    p.fill({map.x, 0, 1, editor_h}, t.hairline);
     double vy = 0, vh = 0, mm_scroll_px = 0;
     minimap_geometry(editor_h, pos, total_v, vy, vh, mm_scroll_px);
-    const int vis_first =
-        std::max(0, static_cast<int>(std::floor(mm_scroll_px / kMinimapLineH)));
-    const int vis_last = std::min(
-        total - 1, static_cast<int>(std::ceil((mm_scroll_px + editor_h) / kMinimapLineH)));
-    if (minimap_doc_ver_ != doc_.version() || minimap_span_ver_ != spans_version_ ||
-        minimap_h_ != editor_h || minimap_w_ != mm || minimap_adv_ != adv_ ||
-        vis_first < minimap_first_row_ || vis_last > minimap_last_row_) {
-      minimap_bars_.clear();
-      const int cache_first = std::max(0, vis_first - 128);
-      const int cache_last = std::min(total - 1, vis_last + 128);
-      const double usable = mm - 14;
-      const size_t first_lb = doc_.line_begin(cache_first);
-      auto span_it = std::lower_bound(
-          spans_.begin(), spans_.end(), first_lb,
-          [](const core::Span& sp, size_t off) { return sp.end <= off; });
-      for (int r = cache_first; r <= cache_last; ++r) {
-        const size_t lb = doc_.line_begin(r);
-        const size_t le = doc_.line_end(r);
-        size_t first = lb;
-        while (first < le && (text[first] == ' ' || text[first] == '\t')) ++first;
-        if (first >= le) continue;
-        core::Tok tok = core::Tok::Plain;
-        while (span_it != spans_.end() && span_it->end <= lb) ++span_it;
-        if (span_it != spans_.end() && span_it->begin < le) tok = span_it->tok;
-        const size_t scan_end = std::min(le, first + 256);
-        double cols = 0;
-        for (size_t i = first; i < scan_end;
-             i += core::utf8_len(static_cast<unsigned char>(text[i]))) {
-          cols += core::utf8_wide(text, i) ? 1.5 : 1.0;
-          if (cols * adv_ * 0.14 >= usable) break;
+    const bool mm_need_rebuild =
+        minimap_doc_ver_ != doc_.version() || minimap_span_ver_ != spans_version_ ||
+        minimap_h_ != editor_h || minimap_w_ != mm || minimap_adv_ != adv_;
+    const bool mm_same = blit_mode && mm_cache_valid_ && !mm_need_rebuild &&
+                         std::abs(vy - cached_mm_vy_) < 0.05 &&
+                         std::abs(vh - cached_mm_vh_) < 0.05 &&
+                         std::abs(mm_scroll_px - cached_mm_scroll_) < 0.05;
+    if (!mm_same) {
+      mm_dirty = true;
+      const Rect map{static_cast<double>(w_) - mm, 0, mm, editor_h};
+      p.fill(map, t.window);
+      p.fill({map.x, 0, 1, editor_h}, t.hairline);
+      const int vis_first =
+          std::max(0, static_cast<int>(std::floor(mm_scroll_px / kMinimapLineH)));
+      const int vis_last = std::min(
+          total - 1, static_cast<int>(std::ceil((mm_scroll_px + editor_h) / kMinimapLineH)));
+      if (mm_need_rebuild || vis_first < minimap_first_row_ || vis_last > minimap_last_row_) {
+        minimap_bars_.clear();
+        const int cache_first = std::max(0, vis_first - 128);
+        const int cache_last = std::min(total - 1, vis_last + 128);
+        const double usable = mm - 14;
+        const size_t first_lb = doc_.line_begin(cache_first);
+        auto span_it = std::lower_bound(
+            spans_.begin(), spans_.end(), first_lb,
+            [](const core::Span& sp, size_t off) { return sp.end <= off; });
+        for (int r = cache_first; r <= cache_last; ++r) {
+          const size_t lb = doc_.line_begin(r);
+          const size_t le = doc_.line_end(r);
+          size_t first = lb;
+          while (first < le && (text[first] == ' ' || text[first] == '\t')) ++first;
+          if (first >= le) continue;
+          core::Tok tok = core::Tok::Plain;
+          while (span_it != spans_.end() && span_it->end <= lb) ++span_it;
+          if (span_it != spans_.end() && span_it->begin < le) tok = span_it->tok;
+          const size_t scan_end = std::min(le, first + 256);
+          double cols = 0;
+          for (size_t i = first; i < scan_end;
+               i += core::utf8_len(static_cast<unsigned char>(text[i]))) {
+            cols += core::utf8_wide(text, i) ? 1.5 : 1.0;
+            if (cols * adv_ * 0.14 >= usable) break;
+          }
+          const double bar = std::clamp(cols * adv_ * 0.14, 2.0, usable);
+          const double indentx = std::clamp((first - lb) * adv_ * 0.14, 0.0, usable - bar);
+          const double ry = static_cast<double>(r) * kMinimapLineH;
+          minimap_bars_.push_back(MinimapBar{ry, 8.0 + indentx, bar, 1.5, tok});
         }
-        const double bar = std::clamp(cols * adv_ * 0.14, 2.0, usable);
-        const double indentx = std::clamp((first - lb) * adv_ * 0.14, 0.0, usable - bar);
-        const double ry = static_cast<double>(r) * kMinimapLineH;
-        minimap_bars_.push_back(MinimapBar{ry, 8.0 + indentx, bar, 1.5, tok});
+        minimap_doc_ver_ = doc_.version();
+        minimap_span_ver_ = spans_version_;
+        minimap_h_ = editor_h;
+        minimap_w_ = mm;
+        minimap_adv_ = adv_;
+        minimap_first_row_ = cache_first;
+        minimap_last_row_ = cache_last;
       }
-      minimap_doc_ver_ = doc_.version();
-      minimap_span_ver_ = spans_version_;
-      minimap_h_ = editor_h;
-      minimap_w_ = mm;
-      minimap_adv_ = adv_;
-      minimap_first_row_ = cache_first;
-      minimap_last_row_ = cache_last;
+      p.save();
+      p.clip(map);
+      for (const MinimapBar& mb : minimap_bars_) {
+        const double y = mb.ry - mm_scroll_px;
+        if (y + mb.h <= 0 || y >= editor_h) continue;
+        const Color c = mb.tok == core::Tok::Plain ? t.text_tertiary : tok_color(t, mb.tok);
+        p.fill({map.x + mb.x_off, y, mb.w, mb.h}, c.with_alpha(0.7));
+      }
+      p.fill({map.x + 1, vy, mm - 2, vh}, t.accent.with_alpha(0.10));
+      p.frame({map.x + 1, vy, mm - 2, vh}, t.accent.with_alpha(0.35), 1);
+      p.restore();
+      cached_mm_vy_ = vy;
+      cached_mm_vh_ = vh;
+      cached_mm_scroll_ = mm_scroll_px;
+      mm_cache_valid_ = true;
     }
-    p.save();
-    p.clip(map);
-    for (const MinimapBar& mb : minimap_bars_) {
-      const double y = mb.ry - mm_scroll_px;
-      if (y + mb.h <= 0 || y >= editor_h) continue;
-      const Color c = mb.tok == core::Tok::Plain ? t.text_tertiary : tok_color(t, mb.tok);
-      p.fill({map.x + mb.x_off, y, mb.w, mb.h}, c.with_alpha(0.7));
-    }
-    p.fill({map.x + 1, vy, mm - 2, vh}, t.accent.with_alpha(0.10));
-    p.frame({map.x + 1, vy, mm - 2, vh}, t.accent.with_alpha(0.35), 1);
-    p.restore();
+  } else {
+    mm_cache_valid_ = false;
   }
 
   // 滚动条
@@ -1376,19 +1461,22 @@ void EditorView::draw(Painter& p, bool allow_scroll_blit) {
     last_frame_update_.scroll_rect = scroll_box;
     last_frame_update_.scroll_dy = dy_px;
     const double blank_top =
-        (dy_px < 0.0 && sticky_h <= 0.0) ? std::max(0.0, top_ - sub * lh_) : 0.0;
+        (dy_px < 0.0 && copy_top <= 0.0) ? std::max(0.0, top_ - sub * lh_) : 0.0;
     if (blank_top > 0.0 && scroll_x_end > 0.0) {
       last_frame_update_.dirty_rects.push_back(Rect{0, 0, scroll_x_end, blank_top});
     }
-    if (sticky_h > 0.0 && scroll_x_end > 0.0) {
-      last_frame_update_.dirty_rects.push_back(Rect{0, 0, scroll_x_end, sticky_h});
+    if (!stale_sticky_band.empty()) {
+      last_frame_update_.dirty_rects.push_back(stale_sticky_band);
     }
     if (!dirty_strip.empty()) {
       last_frame_update_.dirty_rects.push_back(dirty_strip);
     }
     if (scroll_x_end < static_cast<double>(w_)) {
-      last_frame_update_.dirty_rects.push_back(
-          Rect{scroll_x_end, 0, static_cast<double>(w_) - scroll_x_end, editor_h});
+      const double right_end = mm_dirty ? static_cast<double>(w_) : (static_cast<double>(w_) - mm);
+      if (right_end > scroll_x_end) {
+        last_frame_update_.dirty_rects.push_back(
+            Rect{scroll_x_end, 0, right_end - scroll_x_end, editor_h});
+      }
     }
   } else {
     last_frame_update_.has_scroll = false;
@@ -1499,8 +1587,7 @@ void EditorView::cursor_screen(double& x, double& y) const {
   const int seg = visual_index(row_, off);
   x = text_x_ - (wrap_ ? 0 : scroll_x_) +
       width_between(segs_[static_cast<size_t>(seg)].begin, off);
-  y = top_ + sticky_height_at(visual_scroll_pos()) +
-      (static_cast<double>(seg) - visual_scroll_pos()) * lh_;
+  y = top_ + (static_cast<double>(seg) - visual_scroll_pos()) * lh_;
 }
 
 bool EditorView::try_expand_snippet(const std::string& ext) {
@@ -1668,7 +1755,7 @@ bool EditorView::caret_view_rect(double& x, double& y, double& h) const {
   const Seg& sg = segs_[static_cast<size_t>(vi)];
   x = text_x_ - (wrap_ ? 0 : scroll_x_) + width_between(sg.begin, std::min(off, sg.end));
   const double pos = visual_scroll_pos();
-  y = top_ + sticky_height_at(pos) + (static_cast<double>(vi) - pos) * lh_;
+  y = top_ + (static_cast<double>(vi) - pos) * lh_;
   h = lh_;
   return true;
 }
@@ -1692,6 +1779,12 @@ void EditorView::ensure_visible() {
   const int cur = visual_index(row_, cursor_offset());
   scroll_ = std::clamp(scroll_, 0, max_scroll);
   if (cur < scroll_) scroll_ = cur;
+  // 光标若被顶部的粘性作用域头遮挡，上滚至冻结区下方（最多 3 层）。
+  for (int iter = 0; iter < 3 && scroll_ > 0; ++iter) {
+    const int sh = static_cast<int>(sticky_rows(static_cast<double>(scroll_)).size());
+    if (cur >= scroll_ + sh) break;
+    scroll_ = std::max(0, cur - sh);
+  }
   if (cur >= scroll_ + rows_) scroll_ = cur - rows_ + 1;
   scroll_ = std::clamp(scroll_, 0, max_scroll);
   scroll_pos_ = static_cast<double>(scroll_);
@@ -2541,8 +2634,7 @@ void EditorView::block_extend(double x, double y) {
   if (block_row_ < 0) return;
   rebuild_segs();
   const double base_pos = visual_scroll_pos();
-  const double y0 = y - sticky_height_at(base_pos);
-  const int idx = std::clamp(static_cast<int>(std::floor(base_pos + (y0 - top_) / lh_)), 0,
+  const int idx = std::clamp(static_cast<int>(std::floor(base_pos + (y - top_) / lh_)), 0,
                              std::max(0, visual_total() - 1));
   const int target = segs_[static_cast<size_t>(idx)].row;
   const size_t target_col =
@@ -2844,6 +2936,7 @@ void EditorView::select_all() {
 
 void EditorView::cancel_scroll_animation() {
   scroll_animating_ = false;
+  scroll_vel_ = 0.0;
   scroll_pos_ = static_cast<double>(scroll_);
   draw_scroll_ = scroll_pos_;
 }
@@ -2879,8 +2972,8 @@ void EditorView::scroll_rows(int rows) {
   draw_scroll_ = cur_draw;
   scroll_pos_ = static_cast<double>(scroll_);
   if (!scroll_animating_) {
-    // 起步保留 6ms 首帧步进，既有即时跟手反馈，又不至于重演每格跳变 42%。
-    scroll_anim_start_ = std::chrono::steady_clock::now() - std::chrono::milliseconds(6);
+    // 预留 8ms 初始相位：既保证首帧立刻跨过 1px 产生即时跟手反馈，又不制造速度尖峰脉冲。
+    scroll_anim_start_ = std::chrono::steady_clock::now() - std::chrono::milliseconds(8);
     scroll_animating_ = true;
   }
 }
@@ -2893,6 +2986,7 @@ void EditorView::scroll_precise(double delta_rows) {
   scroll_pos_ = std::clamp(cur + delta_rows, 0.0, max_scroll);
   scroll_ = static_cast<int>(std::floor(scroll_pos_));
   scroll_animating_ = false;
+  scroll_vel_ = 0.0;
   draw_scroll_ = scroll_pos_;
 }
 
@@ -3021,8 +3115,7 @@ bool EditorView::offset_at_point(double x, double y, size_t& offset) const {
   self->refresh_folds();
   self->rebuild_segs();
   if (segs_.empty()) return false;
-  const double y0 = y - sticky_height_at(visual_scroll_pos());
-  const int segi = std::clamp(scroll_ + static_cast<int>(std::floor((y0 - top_) / lh_)), 0,
+  const int segi = std::clamp(scroll_ + static_cast<int>(std::floor((y - top_) / lh_)), 0,
                               static_cast<int>(segs_.size()) - 1);
   const Seg& seg = segs_[static_cast<size_t>(segi)];
   offset = offset_at(seg.begin, seg.end, x);
@@ -3033,9 +3126,8 @@ bool EditorView::text_offset_at_point(double x, double y, size_t& offset) const 
   auto* self = const_cast<EditorView*>(this);
   self->refresh_folds();
   self->rebuild_segs();
-  const double y0 = y - sticky_height_at(visual_scroll_pos());
-  if (segs_.empty() || y0 < top_ || y0 >= body_height() || x < text_x_ || lh_ <= 0) return false;
-  const int segi = scroll_ + static_cast<int>(std::floor((y0 - top_) / lh_));
+  if (segs_.empty() || y < top_ || y >= body_height() || x < text_x_ || lh_ <= 0) return false;
+  const int segi = scroll_ + static_cast<int>(std::floor((y - top_) / lh_));
   if (segi < 0 || segi >= static_cast<int>(segs_.size())) return false;
   const Seg& seg = segs_[static_cast<size_t>(segi)];
   if (seg.end <= seg.begin) return false;
@@ -3115,8 +3207,7 @@ void EditorView::click(double x, double y, bool extend, bool add) {
   refresh_folds();
   rebuild_segs();
   const double base_pos = visual_scroll_pos();
-  const double y0 = y - sticky_height_at(base_pos);
-  const int idx = std::clamp(static_cast<int>(std::floor(base_pos + (y0 - top_) / lh_)), 0,
+  const int idx = std::clamp(static_cast<int>(std::floor(base_pos + (y - top_) / lh_)), 0,
                              std::max(0, visual_total() - 1));
   const Seg& sg = segs_[static_cast<size_t>(idx)];
   if (x <= 22 && sg.begin == doc_.line_begin(sg.row) && has_fold(sg.row)) {
@@ -3460,6 +3551,44 @@ void EditorView::draw_line_text(Painter& p, double y, size_t lb, size_t le,
     pen += width;
     pos = end;
   }
+}
+
+const std::vector<int>& EditorView::cached_sticky_rows_at(double pos) const {
+  if (segs_.empty() || lh_ <= 0.0) {
+    sticky_cache_out_.clear();
+    return sticky_cache_out_;
+  }
+  const int total_v = visual_total();
+  if (total_v <= 0) {
+    sticky_cache_out_.clear();
+    return sticky_cache_out_;
+  }
+  auto probe_v = [&](int slot) {
+    const double target_v = pos + (static_cast<double>(slot) * lh_ - top_) / lh_;
+    return std::clamp(static_cast<int>(std::ceil(target_v)), 0, total_v - 1);
+  };
+  const int p0 = probe_v(0);
+  const int p1 = probe_v(1);
+  const int p2 = probe_v(2);
+  if (sticky_cache_valid_ && sticky_cache_doc_ver_ == doc_.version() &&
+      sticky_cache_folds_ver_ == folds_version_ && sticky_cache_fold_rev_ == fold_rev_ &&
+      sticky_cache_wrap_ == wrap_ && sticky_cache_total_v_ == total_v &&
+      sticky_cache_w_ == w_ && sticky_cache_p0_ == p0 && sticky_cache_p1_ == p1 &&
+      sticky_cache_p2_ == p2) {
+    return sticky_cache_out_;
+  }
+  sticky_cache_out_ = sticky_rows(pos);
+  sticky_cache_valid_ = true;
+  sticky_cache_doc_ver_ = doc_.version();
+  sticky_cache_folds_ver_ = folds_version_;
+  sticky_cache_fold_rev_ = fold_rev_;
+  sticky_cache_wrap_ = wrap_;
+  sticky_cache_total_v_ = total_v;
+  sticky_cache_w_ = w_;
+  sticky_cache_p0_ = p0;
+  sticky_cache_p1_ = p1;
+  sticky_cache_p2_ = p2;
+  return sticky_cache_out_;
 }
 
 std::vector<int> EditorView::sticky_rows(double pos) const {

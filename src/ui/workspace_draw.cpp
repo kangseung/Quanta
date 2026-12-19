@@ -957,6 +957,8 @@ void Workspace::draw(Painter& p) {
     }
   }
   drawn_state_ = current_drawn_state();
+  move_ack_valid_ = false;
+  overlay_move_dirty_ = false;
   full_repaint_ = false;
   lsp_dirty_ = false;
   dirty_regions_ = kRegNone;
@@ -996,6 +998,14 @@ Workspace::DrawnState Workspace::current_drawn_state() const {
       git_diff_ready_ || git_log_ready_ || !hot_scm_tip.empty();
 
   // 各区域完全自报版本号，Workspace 不再探测或枚举子控件私有字段，避免新旧面板状态漏记。
+  s.menu_rev = menu_.revision();
+  {
+    uint64_t h = rev_mix(0, debug_active_ ? 1u : 0u);
+    h = rev_mix(h, static_cast<uint64_t>(hot_debug_toolbar_));
+    h = rev_mix_double(h, debug_toolbar_off_x_);
+    h = rev_mix_double(h, debug_toolbar_off_y_);
+    s.debug_toolbar_rev = h;
+  }
   {
     uint64_t h = rev_mix(0, static_cast<uint64_t>(hot_activity_));
     h = rev_mix(h, scm_.change_count());
@@ -1163,6 +1173,7 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
   const DrawnState cur = current_drawn_state();
 
   unsigned regs = dirty_regions_;
+  if (cur.menu_rev != drawn_state_.menu_rev) regs |= kRegMenu;
   if (cur.activity_rev != drawn_state_.activity_rev) regs |= kRegActivity;
   if (cur.sidebar_rev != drawn_state_.sidebar_rev) regs |= kRegSidebar;
   if (cur.tabs_rev != drawn_state_.tabs_rev) regs |= kRegTabs;
@@ -1183,7 +1194,9 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
 
   const bool structural_same =
       !full_repaint_ && !lsp_dirty_ && !zen_ && !cur.overlays_open &&
-      !drawn_state_.overlays_open && cur.layout_gen == drawn_state_.layout_gen &&
+      !drawn_state_.overlays_open &&
+      cur.debug_toolbar_rev == drawn_state_.debug_toolbar_rev &&
+      cur.layout_gen == drawn_state_.layout_gen &&
       cur.w == drawn_state_.w && cur.h == drawn_state_.h && cur.active == drawn_state_.active &&
       cur.split_tab == drawn_state_.split_tab && cur.term_active == drawn_state_.term_active &&
       cur.term_split == drawn_state_.term_split &&
@@ -1244,6 +1257,8 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
       update_out.dirty_rects.push_back(editor_pane);
     }
     drawn_state_ = cur;
+    move_ack_valid_ = false;
+    overlay_move_dirty_ = false;
     dirty_regions_ = kRegNone;
     return true;
   }
@@ -1268,6 +1283,14 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
 
     const double wb = work_bottom();
     const double top_menu_h = menu_h();
+    if ((regs & kRegMenu) && !zen_ && !native_menu_ && !menu_.open() && menu_h() > 0) {
+      const Rect mr{0.0, 0.0, static_cast<double>(w_), menu_h()};
+      p.save();
+      p.clip(mr);
+      menu_.draw(p, *theme_, static_cast<double>(w_), static_cast<double>(h_));
+      p.restore();
+      add_dirty_rect(mr);
+    }
     if ((regs & kRegActivity) && !activity_hidden_) {
       const Rect ar{activity_left(), top_menu_h, kActivityW, std::max(0.0, wb - top_menu_h)};
       p.save();
@@ -1374,6 +1397,8 @@ bool Workspace::draw_retained(Painter& p, FrameUpdate& update_out) {
     }
 
     drawn_state_ = current_drawn_state();
+    move_ack_valid_ = false;
+    overlay_move_dirty_ = false;
     dirty_regions_ = kRegNone;
     return !update_out.empty();
   }
@@ -1736,17 +1761,20 @@ void Workspace::draw_activity(Painter& p) {
              b.y + b.h / 2 + kIconSize * 0.53, kGlyphs[i], kIconSize, fg);
     }
     if (i == 2 && scm_.change_count() > 0) {
-      UiCompactScope compact(p);
+      // 角标绑定活动栏图标尺寸而非编辑器 font_size：避免大字号 1x 下数字撑爆药丸，
+      // 开启原生矢量缩放时则随 device scale 同步清晰放大。
+      constexpr double kBadgeFont = 10.5;
+      constexpr double kBadgeH = 16.0;
       const std::string badge =
           scm_.change_count() > 99 ? "99+" : std::to_string(scm_.change_count());
-      const double clh = p.compact_line_height();
-      const double casc = p.compact_ascent();
-      const double bh = std::max(14.0, std::round(clh * 0.88));
-      const double bw = std::max(bh, std::ceil(p.text_width(badge)) + 8.0);
-      const Rect br{b.right() - bw - 4.0, b.bottom() - bh - 5.0, bw, bh};
-      p.fill_rounded(br, bh * 0.5, scm_.status().conflicted_count > 0 ? t.syntax_error : t.accent);
-      p.text(br.x + (br.w - p.text_width(badge)) / 2.0, br.y + (bh - clh) / 2.0 + casc, badge,
-             Color::hex(0xFFFFFF));
+      const double tw = p.ui_text_sized_width(badge, kBadgeFont);
+      const double bw = std::max(kBadgeH, std::ceil(tw) + 8.0);
+      const Rect br{b.right() - bw - 3.0, b.bottom() - kBadgeH - 4.0, bw, kBadgeH};
+      p.fill_rounded(br, kBadgeH * 0.5,
+                     scm_.status().conflicted_count > 0 ? t.syntax_error : t.accent);
+      const double baseline = br.y + (kBadgeH + kBadgeFont * 0.72) * 0.5;
+      p.ui_text_sized(br.x + (br.w - tw) * 0.5, baseline, badge, kBadgeFont,
+                      Color::hex(0xFFFFFF));
     } else if (i == 5 && (is_remote() || remote_reconnecting_)) {
       const Color dot =
           remote_reconnecting_ || !remote_connected_ ? t.syntax_type : t.accent;

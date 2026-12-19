@@ -98,12 +98,9 @@ class Workspace {
   /// 右键：资源管理器的文件/目录菜单（新建、重命名、删除）。
   void right_click(double x, double y);
   void mouse_move(double x, double y);
-  /// 上一次 mouse_move 是否改变了可见界面（纯编辑区内部移动光标无需全窗重绘）。
-  bool take_move_redraw() {
-    const bool r = move_redraw_;
-    move_redraw_ = false;
-    return r;
-  }
+  /// 上一次 mouse_move / 状态变更后是否有可见界面变化（以 DrawnState 为唯一真相源）。
+  bool has_visual_change() const;
+  bool take_move_redraw();
   void mouse_up(double x, double y);
   /// 丢掉所有「正在拖」的状态。窗口外松手时平台层收不到 ButtonRelease，
   /// 这些状态会一直挂着，把之后的点击全当成继续拖。
@@ -335,10 +332,15 @@ class Workspace {
   void format_selection();
   /// 编辑器字号（Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+滚轮），平台层据此重建画笔。
   int font_px() const { return font_px_; }
+  double ui_scale_setting() const { return settings_.ui_scale(); }
   std::string_view theme_name() const { return owned_theme_.name; }
   const Settings& settings() const { return settings_; }
   void zoom(int delta);
+  void set_ui_scale(double scale);
+  void step_ui_scale(int delta);
+  void pick_ui_scale();
   std::function<void()> on_zoom;
+  std::function<void()> on_ui_scale;
   std::function<void()> on_fullscreen;
   /// 光标悬停到可拖动的分界线/链接/差异块时通知平台层换指针：0=箭头 1=左右 2=上下 3=文本 4=手型。
   std::function<void(int)> on_cursor;
@@ -567,6 +569,8 @@ class Workspace {
   bool needs_highlight() const;
   /// 编辑器滚动动画是否还在跑。
   bool animating() const;
+  /// 注入合成器 VSync 帧间隔（ms）供滚动阻尼插值使用。
+  void set_anim_dt_ms(double dt_ms);
   bool quit() const { return quit_; }
   /// 请求退出：有未保存改动时先弹确认菜单，确认后才置 quit_。
   void request_quit();
@@ -1183,6 +1187,7 @@ class Workspace {
   std::vector<BreakpointRow> bp_rows_;
   Settings settings_;
   GlyphRasterMode applied_glyph_mode_ = GlyphRasterMode::Default;
+  double applied_ui_scale_ = 0.0;
   std::function<std::string(const std::string&, const std::string&, int, int)> formatter_;
   Outline outline_;
   RemotePanel remote_panel_;
@@ -1466,7 +1471,8 @@ class Workspace {
     kRegBottom = 1u << 6,
     kRegIpython = 1u << 7,
     kRegStatus = 1u << 8,
-    kRegAll = 0x1FFu,
+    kRegMenu = 1u << 9,
+    kRegAll = 0x3FFu,
   };
   void mark_region(unsigned reg) { dirty_regions_ |= reg; }
   std::string sync_draw_pre_state(bool check_layout);
@@ -1475,6 +1481,7 @@ class Workspace {
   void draw_bottom_region(Painter& p);
   int font_px_ = 15;
   bool full_repaint_ = true;
+  bool overlay_move_dirty_ = false;
   unsigned dirty_regions_ = kRegAll;
   uint64_t layout_gen_ = 0;
   struct DrawnState {
@@ -1493,6 +1500,7 @@ class Workspace {
     bool ipython_open = false;
     bool overlays_open = false;
 
+    uint64_t menu_rev = 0;
     uint64_t activity_rev = 0;
     uint64_t sidebar_rev = 0;
     uint64_t tabs_rev = 0;
@@ -1504,8 +1512,14 @@ class Workspace {
     uint64_t bottom_rev = 0;
     uint64_t ipython_rev = 0;
     uint64_t status_rev = 0;
+    uint64_t debug_toolbar_rev = 0;
     bool operator==(const DrawnState&) const = default;
   } drawn_state_;
+  DrawnState move_ack_state_;
+  bool move_ack_valid_ = false;
+  bool move_ack_full_ = false;
+  bool move_ack_lsp_ = false;
+  unsigned move_ack_regs_ = kRegNone;
   DrawnState current_drawn_state() const;
   bool metrics_ready_ = false;
   bool root_set_ = false;
@@ -1699,7 +1713,6 @@ class Workspace {
   bool sidebar_right_ = false;  // 侧边栏停靠右侧（默认左侧）
   double content_right_ = 0;    // 编辑区右边界（侧边栏在右时要让出宽度）
   int last_cursor_ = -1;       // 上一次报给平台层的指针形状，用来避免重复调用
-  bool move_redraw_ = false;
   bool panel_drag_ = false;    // 正在拖底部面板的上边界
   bool ed_scroll_drag_ = false;  // 正在拖编辑区的滚动条或缩略图
   bool ed_scroll_minimap_ = false;  // 拖动目标是缩略图（否则是滚动条）

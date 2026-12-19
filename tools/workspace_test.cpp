@@ -14664,6 +14664,72 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
   dmg = ui::Rect{};
   check(ws.draw_retained(cp, dmg) && dmg.w < 1280.0,
         "动画帧仅局部重绘编辑区而不退化为整窗重绘");
+  ws.set_ime_preedit("", 0);
+  check(!ws.needs_full_repaint(),
+        "空态重复 set_ime_preedit(\"\", 0) 不得置位 full_repaint_（防止 text-input-v3 死循环）");
+  ws.set_ime_preedit("ni", 2);
+  check(ws.needs_full_repaint(), "实际组字变化必须置位 full_repaint_");
+  ws.draw_retained(cp, dmg);
+  ws.set_ime_preedit("", 0);
+  check(ws.needs_full_repaint(), "清空非空组字必须置位 full_repaint_");
+
+  // 悬停无变化（侧栏同处/空处、顶栏空白、右侧边缘）不得触发重绘或整窗 blit；
+  // 真实切换悬停目标（如菜单标题/活动栏图标）仍需精确局部重绘。
+  {
+    ui::Workspace mws(ui::resolve_theme("Quanta Light"));
+    mws.set_smooth_scroll_default(false);
+    mws.open_folder(dir.string());
+    mws.open_or_focus(file.string());
+    cairo_surface_t* ms = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1280, 860);
+    cairo_t* mcr = cairo_create(ms);
+    ui::CairoPainter mcp(mcr, 1280, 860, 15);
+    mws.set_metrics(mcp.advance(), mcp.advance_wide(), mcp.line_height(), mcp.ascent());
+    mws.resize(1280, 860);
+    ui::FrameUpdate mupd;
+    check(mws.draw_retained(mcp, mupd), "mouse_move 回归测试首帧绘制成功");
+
+    mws.mouse_move(120, 700);
+    (void)mws.take_move_redraw();
+    mws.draw_retained(mcp, mupd);
+    mws.mouse_move(125, 702);
+    check(!mws.take_move_redraw() && !mws.draw_retained(mcp, mupd),
+          "侧栏空白处移动鼠标不触发冗余重绘");
+
+    mws.mouse_move(1100, 15);
+    (void)mws.take_move_redraw();
+    mws.draw_retained(mcp, mupd);
+    mws.mouse_move(1110, 16);
+    check(!mws.take_move_redraw() && !mws.draw_retained(mcp, mupd),
+          "菜单栏右侧空白处移动鼠标不触发冗余重绘");
+
+    mws.mouse_move(1275, 400);
+    (void)mws.take_move_redraw();
+    mws.draw_retained(mcp, mupd);
+    mws.mouse_move(1276, 420);
+    check(!mws.take_move_redraw() && !mws.draw_retained(mcp, mupd),
+          "编辑区右边缘移动鼠标不触发冗余重绘");
+
+    mws.mouse_move(30, 15);
+    check(mws.take_move_redraw() && mws.draw_retained(mcp, mupd),
+          "移入菜单栏标题正常触发悬停重绘");
+    check(mupd.bounds.h <= 40.0, "菜单栏标题悬停仅局部重绘顶部菜单栏");
+    mws.mouse_move(31, 15);
+    check(!mws.take_move_redraw() && !mws.draw_retained(mcp, mupd),
+          "同一菜单栏标题内微移不再重复重绘");
+
+    // 先落到活动栏图标 0（清掉菜单栏标题悬停），再切到图标 1，必须仅局部重绘活动栏窄条。
+    mws.mouse_move(24, 52);
+    (void)mws.take_move_redraw();
+    mws.draw_retained(mcp, mupd);
+    mws.mouse_move(24, 100);
+    const bool act_moved = mws.take_move_redraw();
+    const bool act_drew = mws.draw_retained(mcp, mupd);
+    check(act_moved && act_drew && mupd.bounds.w <= 60.0,
+          "活动栏图标切换仅触发窄条局部重绘而不退化为整窗");
+
+    cairo_destroy(mcr);
+    cairo_surface_destroy(ms);
+  }
 
   cairo_destroy(cr);
   cairo_surface_destroy(surf);
@@ -14750,6 +14816,67 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
     check(pres.blit_count() == before_blits + 1,
           "X11 滚轮 Release 与后续空闲 pump 不再产生第 2 次 blit");
 
+    // 跨后端局部脏矩形契约：同时改动顶部菜单栏与左侧活动栏两块互不相连区域时，
+    // ShmPresentBackend 与 RemoteCopyPresentBackend 都必须逐块提交 dirty_rects 而非外接框整窗像素。
+    {
+      ui::FrameUpdate disj;
+      disj.bounds = ui::Rect{0, 0, 1280, 860};
+      disj.dirty_rects.push_back(ui::Rect{0, 0, 1280, 30});
+      disj.dirty_rects.push_back(ui::Rect{0, 30, 48, 804});
+      uint64_t bc = 0, up = 0;
+      ui::Rect lr;
+      auto shm_b = platform::create_x11_shm_backend();
+      cairo_surface_t* sh_s = nullptr;
+      if (shm_b && shm_b->create(dpy, win, 1280, 860, sh_s)) {
+        shm_b->present(dpy, win, disj, 1.0, bc, up, lr);
+        check(bc == 1 && up == 1280ULL * 30ULL + 48ULL * 804ULL,
+              "ShmPresentBackend 按 dirty_rects 分块提交而不上传外接框整窗像素");
+
+        // 含 has_scroll 的帧：未整窗初始化前提交完整 bounds；初始化后走 XCopyArea + 仅上传 dirty_rects。
+        ui::FrameUpdate scr;
+        scr.bounds = ui::Rect{240, 86, 800, 600};
+        scr.has_scroll = true;
+        scr.scroll_rect = ui::Rect{240, 86, 780, 600};
+        scr.scroll_dy = -40;
+        scr.dirty_rects.push_back(ui::Rect{240, 646, 780, 40});
+        bc = 0;
+        up = 0;
+        shm_b->present(dpy, win, scr, 1.0, bc, up, lr);
+        check(bc == 1 && up == 800ULL * 600ULL,
+              "ShmPresentBackend 未整窗初始化时 has_scroll 提交完整 bounds");
+        shm_b->blit_rect(dpy, win, 0, 0, 1280, 860, bc, up, lr);
+        bc = 0;
+        up = 0;
+        shm_b->present(dpy, win, scr, 1.0, bc, up, lr);
+        check(bc == 1 && up == 780ULL * 40ULL,
+              "ShmPresentBackend 整窗初始化后 has_scroll 走 XCopyArea 且仅上传 dirty_rects");
+        check(platform::refresh_hz_to_interval_us(160.0, true) == 6250 &&
+                  platform::refresh_hz_to_interval_us(60.0, true) == 16667 &&
+                  platform::refresh_hz_to_interval_us(160.0, false) == 16000,
+              "refresh_hz_to_interval_us 动态换算 SHM 帧周期并保护非 SHM 下限");
+
+        shm_b->destroy(dpy);
+        if (sh_s) cairo_surface_destroy(sh_s);
+      }
+      auto copy_b = platform::create_x11_remote_copy_backend();
+      cairo_surface_t* cp_s = nullptr;
+      bc = 0;
+      up = 0;
+      if (copy_b && copy_b->create(dpy, win, 1280, 860, cp_s)) {
+        // 首帧初始化整窗，第二帧验证脏矩形上传量精确等于两块之和。
+        ui::FrameUpdate init_u;
+        init_u.bounds = ui::Rect{0, 0, 1280, 860};
+        copy_b->present(dpy, win, init_u, 1.0, bc, up, lr);
+        bc = 0;
+        up = 0;
+        copy_b->present(dpy, win, disj, 1.0, bc, up, lr);
+        check(bc == 1 && up == 1280ULL * 30ULL + 48ULL * 804ULL,
+              "RemoteCopyPresentBackend 按 dirty_rects 分块提交而不上传外接框整窗像素");
+        copy_b->destroy(dpy);
+        if (cp_s) cairo_surface_destroy(cp_s);
+      }
+    }
+
     pres.teardown_device();
     pres.release_gc();
     XDestroyWindow(dpy, win);
@@ -14831,10 +14958,59 @@ void test_x11_scroll_and_retained_invariants(const fs::path& root) {
       check(delta_px > 0 && delta_px < 1280ULL * 860ULL / 4,
             "RemoteCopyPresentBackend 通过 XCopyArea + 最小脏带大幅压低单次滚动上传像素量");
 
+      // 原生设备缩放（1.5x）验证：1920x1290 物理窗口映射为 1280x860 逻辑坐标，
+      // 滚轮局部增量上传像素按物理倍率放大后仍严格低于全屏大小。
+      pres.make_device(dpy, win, xws, 1920, 1290, 1.5);
+      check(pres.pixel_width() == 1920 && pres.pixel_height() == 1290 &&
+                pres.width() == 1280 && pres.height() == 860 &&
+                std::abs(pres.scale() - 1.5) < 1e-4,
+            "X11SurfacePresenter 原生 1.5x 缩放正确换算物理与逻辑尺寸");
+      check(pres.render(xws), "X11SurfacePresenter 1.5x 缩放首帧渲染成功");
+      const uint64_t sc_base = pres.upload_pixels();
+      xws.scroll_at(600, 300, 3, false);
+      check(pres.render(xws), "X11SurfacePresenter 1.5x 缩放增量滚动成功");
+      const uint64_t sc_delta = pres.upload_pixels() - sc_base;
+      check(sc_delta > 0 && sc_delta < 1920ULL * 1290ULL / 4,
+            "X11SurfacePresenter 1.5x 缩放按物理像素夹紧局部脏带");
+
       pres.teardown_device();
       XDestroyWindow(dpy, win);
       XCloseDisplay(dpy);
     }
+    check(std::abs(platform::resolve_x11_scale(nullptr, 1.75) - 1.75) < 1e-4,
+          "显式配置 ui_scale 覆盖默认 1.0");
+  }
+  {
+    TempDir sc_dir;
+    const char* prev_xdg = std::getenv("XDG_CONFIG_HOME");
+    const std::string saved_xdg = prev_xdg ? prev_xdg : "";
+    const std::string tmp_xdg = (sc_dir.path / "cfg").string();
+    set_env("XDG_CONFIG_HOME", tmp_xdg.c_str());
+    const fs::path proj_a = sc_dir.path / "proj_a";
+    const fs::path proj_b = sc_dir.path / "proj_b";
+    fs::create_directories(proj_a);
+    fs::create_directories(proj_b);
+    write_file(proj_b / ".quanta" / "settings.json", "{\"ui_scale\": 2.0}\n");
+    int ui_scale_cb = 0;
+    {
+      ui::Workspace ws_sc(ui::resolve_theme("Quanta Light"));
+      ws_sc.set_metrics(8, 16, 20, 15);
+      ws_sc.resize(1280, 860);
+      ws_sc.on_ui_scale = [&] { ++ui_scale_cb; };
+      ws_sc.open_folder(proj_a.string());
+      ws_sc.set_ui_scale(1.5);
+      check(std::abs(ws_sc.ui_scale_setting() - 1.5) < 1e-4 && ui_scale_cb == 1,
+            "Workspace::set_ui_scale 更新配置并立即触发缩放重建回调");
+    }
+    {
+      ui::Workspace ws_sc2(ui::resolve_theme("Quanta Light"));
+      ws_sc2.set_metrics(8, 16, 20, 15);
+      ws_sc2.resize(1280, 860);
+      ws_sc2.open_folder(proj_b.string());
+      check(std::abs(ws_sc2.ui_scale_setting() - 1.5) < 1e-4,
+            "ui_scale 从全局 state.json 继承且不被单工程 .quanta/settings.json 覆盖");
+    }
+    set_env("XDG_CONFIG_HOME", saved_xdg.c_str());
   }
 
   // 可插拔 GlyphSink 与 X11DisplayCaps 解耦策略回归：
