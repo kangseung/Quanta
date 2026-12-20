@@ -171,6 +171,8 @@ class EditorView {
   void set_scroll_row(int row);
   /// 滚轮滚动动画是否还在跑：主循环据此继续出帧。
   bool animating() const { return scroll_animating_; }
+  /// 注入合成器 VSync 帧间隔（ms，如 Wayland wl_callback.done）；消除高刷下 CPU 时钟抖动。
+  void set_anim_dt_ms(double dt_ms) { external_anim_dt_ms_ = dt_ms; }
   /// Alt+Z：过长的行在编辑区宽度内折行显示，不产生换行符。
   void set_word_wrap(bool on);
   bool word_wrap() const { return wrap_; }
@@ -543,6 +545,8 @@ class EditorView {
   /// 滚轮动画的绘制位置（带小数行），滚动条和点击仍用整数 scroll_。
   double draw_scroll_ = 0;
   bool scroll_animating_ = false;
+  double scroll_vel_ = 0.0;
+  double external_anim_dt_ms_ = -1.0;
   bool smooth_scroll_ = true;
   std::chrono::steady_clock::time_point scroll_anim_start_{};
   void cancel_scroll_animation();
@@ -578,6 +582,21 @@ class EditorView {
   }
   mutable bool cached_sticky_ = false;
   mutable std::vector<int> cached_sticky_rows_;
+  mutable bool sticky_cache_valid_ = false;
+  mutable unsigned sticky_cache_doc_ver_ = ~0u;
+  mutable unsigned sticky_cache_folds_ver_ = ~0u;
+  mutable int sticky_cache_fold_rev_ = -1;
+  mutable bool sticky_cache_wrap_ = false;
+  mutable int sticky_cache_total_v_ = -1;
+  mutable int sticky_cache_w_ = -1;
+  mutable int sticky_cache_p0_ = -1;
+  mutable int sticky_cache_p1_ = -1;
+  mutable int sticky_cache_p2_ = -1;
+  mutable std::vector<int> sticky_cache_out_;
+  mutable bool mm_cache_valid_ = false;
+  mutable double cached_mm_vy_ = -1.0;
+  mutable double cached_mm_vh_ = -1.0;
+  mutable double cached_mm_scroll_ = -1.0;
   mutable FrameUpdate last_frame_update_;
   mutable int cached_w_ = 0;
   mutable int cached_h_ = 0;
@@ -630,6 +649,7 @@ class EditorView {
   }
   /// 根据当前视觉滚动位置计算顶部粘性作用域行（最多 3 行）。
   std::vector<int> sticky_rows(double pos) const;
+  const std::vector<int>& cached_sticky_rows_at(double pos) const;
   /// 粘性头占用的顶部高度；正文/命中测试统一从 top_ + 该高度开始，避免首行被粘性头裁掉半截。
   double sticky_height_at(double pos) const;
 
