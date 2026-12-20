@@ -652,6 +652,18 @@ void test_scroll_recovery(const fs::path& root) {
   }
   check(read_file(core::io_path(state_path)).find("\"scroll\":12") != std::string::npos,
         "会话恢复滚动位置");
+  {
+    ui::Workspace ws(ui::Theme{});
+    ws.set_metrics(8, 16, 20, 15);
+    ws.resize(1280, 860);
+    ws.open_path(source.string());
+    const size_t before = ws.caret_offset();
+    // 缩略图/滚动条拖拽不应残留 dragging_：松手后普通悬停移动不能变成拖选。
+    ws.mouse_down(1278, 110, false);
+    ws.mouse_up(1278, 110);
+    ws.mouse_move(400, 300);
+    check(ws.caret_offset() == before, "拖动缩略图松手后移动鼠标不会残留整段拖选");
+  }
 }
 
 void test_global_empty_replace(const fs::path& root) {

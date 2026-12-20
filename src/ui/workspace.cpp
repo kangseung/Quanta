@@ -2139,9 +2139,11 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       return;
     }
   }
-  // Ctrl+点击跳定义不该带出拖选；Alt+点击加光标，Alt+拖动是竖列选择
-  dragging_ = !ctrl;
-  block_drag_ = alt;
+  // Ctrl+点击跳定义不该带出拖选；Alt+点击加光标，Alt+拖动是竖列选择。
+  // 先保持未拖选，只有真正落到正文的 click 才开启 dragging_，
+  // 避免滚动条/缩略图/行号列的提前 return 留下 dragging_ 残留。
+  dragging_ = false;
+  block_drag_ = false;
   if (Tab* t = active()) {
     // 缩略图和滚动条：按下就滚过去，按住拖动跟着走
     const double scroll_y = local_y(y);
@@ -2183,6 +2185,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       if (t->view->offset_at_point(lx, ly, off)) toggle_breakpoint_at(t->doc->row_of(off) + 1);
       return;
     }
+    dragging_ = !ctrl;
+    block_drag_ = alt;
     t->view->click(lx, ly, shift, alt);
     const double click_now = now_ms();
     if (double_click || (click_now - last_click_ms_ < 500 &&
@@ -2938,6 +2942,8 @@ void Workspace::mouse_up(double x, double y) {
   }
   if (ed_scroll_drag_) {
     ed_scroll_drag_ = false;
+    dragging_ = false;
+    block_drag_ = false;
     return;
   }
   if (side_drag_) {
