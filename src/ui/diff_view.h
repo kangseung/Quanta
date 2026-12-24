@@ -77,6 +77,16 @@ class DiffView {
   bool has_selection() const;
   std::string selection_text() const;
   void clear_selection();
+  void search_set(std::string query, bool case_sensitive, bool whole_word, bool regex,
+                  bool focus);
+  void search_step(int direction);
+  void search_focus_current();
+  void search_clear();
+  int search_count() const { return static_cast<int>(search_hits_.size()); }
+  int search_current() const {
+    return search_cur_ == static_cast<size_t>(-1) ? -1 : static_cast<int>(search_cur_);
+  }
+  bool search_truncated() const { return search_truncated_; }
   void draw(Painter& p, const Theme& t);
   /// 返回 true 表示事件被吃掉了。
   bool key(const KeyEvent& ev);
@@ -137,6 +147,12 @@ class DiffView {
   struct MapBlock {
     Rect box;
     int row = 0;
+  };
+  struct SearchHit {
+    SelSide side = SelSide::NoSide;
+    int row = 0;
+    size_t off = 0;
+    size_t len = 0;
   };
 
   void build(const std::string& old_text, const std::string& new_text, core::Lang lang_a,
@@ -222,6 +238,13 @@ class DiffView {
   size_t nav_hi_ = 0;
   LayoutCache layout_;
   std::vector<MapBlock> map_blocks_;
+  std::vector<SearchHit> search_hits_;
+  size_t search_cur_ = static_cast<size_t>(-1);
+  std::string search_query_;
+  bool search_cs_ = false;
+  bool search_whole_ = false;
+  bool search_regex_ = false;
+  bool search_truncated_ = false;
 
   Rect area_;
   double adv_ = 8;

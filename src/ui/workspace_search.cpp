@@ -56,7 +56,25 @@ static std::string expand_cached_groups(const std::string& with,
 
 
 void Workspace::show_find(bool replace) {
-  if (const Tab* active_tab = active(); active_tab && active_tab->is_virtual()) return;
+  Tab* active_tab = active();
+  if (!active_tab) return;
+  if (active_tab->is_diff()) {
+    find_scope_valid_ = false;
+    std::string seed;
+    if (DiffView* dv = active_tab->diff(); dv && dv->has_selection()) {
+      std::string sel = dv->selection_text();
+      const size_t nl = sel.find('\n');
+      if (nl != std::string::npos) sel.resize(nl);
+      if (sel.size() > 80) sel.resize(80);
+      seed = sel;
+    }
+    find_.open(false, seed);
+    find_.place(Rect{editor_x_, editor_top_, content_w(),
+                     static_cast<double>(h_) - menu_h() - tab_h()});
+    refresh_find(true);
+    return;
+  }
+  if (active_tab->is_virtual()) return;
   std::string seed;
   find_scope_valid_ = false;
   if (const Tab* t = active()) {
@@ -949,6 +967,10 @@ void Workspace::find_action(FindAction a) {
     case FindAction::ReplaceOne: replace_current(); break;
     case FindAction::ReplaceAll: replace_all_find(); break;
     case FindAction::ToggleInSelection:
+      if (Tab* t = active(); t && t->is_diff()) {
+        find_.set_in_selection(false);
+        break;
+      }
       if (find_.in_selection() && !find_scope_valid_) {
         if (Tab* t = active())
           find_scope_valid_ = t->view->selection_bounds(find_scope_begin_, find_scope_end_);
@@ -964,7 +986,11 @@ void Workspace::find_action(FindAction a) {
       find_truncated_ = false;
       find_cur_ = static_cast<size_t>(-1);
       find_scope_valid_ = false;
-      if (Tab* t = active()) t->view->clear_matches();
+      if (Tab* t = active(); t && t->is_diff()) {
+        if (DiffView* dv = t->diff()) dv->search_clear();
+      } else if (Tab* t = active()) {
+        t->view->clear_matches();
+      }
       break;
     case FindAction::Nothing: break;
   }
@@ -973,7 +999,37 @@ void Workspace::find_action(FindAction a) {
 
 void Workspace::refresh_find(bool move_caret) {
   Tab* t = active();
-  if (!t || t->is_virtual()) return;
+  if (!t) return;
+  if (t->is_diff()) {
+    DiffView* dv = t->diff();
+    if (!dv) return;
+    find_hits_.clear();
+    find_lens_.clear();
+    find_texts_.clear();
+    find_groups_.clear();
+    find_truncated_ = false;
+    find_cur_ = static_cast<size_t>(-1);
+    if (find_.query().empty()) {
+      dv->search_clear();
+      find_.set_status(0, 0);
+      return;
+    }
+    if (find_.regex()) {
+      const std::string error = core::regex_safety_error(find_.query());
+      if (!error.empty()) {
+        dv->search_clear();
+        find_.set_status(0, 0);
+        notify("已阻止高风险正则：" + error);
+        return;
+      }
+    }
+    dv->search_set(find_.query(), find_.case_sensitive(), find_.whole_word(), find_.regex(),
+                   move_caret);
+    const int cur = dv->search_current();
+    find_.set_status(cur >= 0 ? cur + 1 : 0, dv->search_count(), dv->search_truncated());
+    return;
+  }
+  if (t->is_virtual()) return;
   find_hits_.clear();
   find_lens_.clear();
   find_texts_.clear();
@@ -1061,11 +1117,22 @@ void Workspace::refresh_find(bool move_caret) {
 /// 再按光标位置挑「后面第一个 / 前面最后一个」，到头就绕回另一端。
 void Workspace::find_repeat(int direction) {
   Tab* t = active();
-  if (!t || t->is_virtual()) return;
+  if (!t) return;
   if (find_.query().empty()) {
     show_find(false);
     return;
   }
+  if (t->is_diff()) {
+    DiffView* dv = t->diff();
+    if (!dv) return;
+    find_.remember();
+    if (dv->search_count() == 0) refresh_find(false);
+    if (dv->search_count() == 0) return;
+    dv->search_step(direction);
+    find_.set_status(dv->search_current() + 1, dv->search_count(), dv->search_truncated());
+    return;
+  }
+  if (t->is_virtual()) return;
   find_.remember();
   if (!find_hits_.empty() && find_cur_ != static_cast<size_t>(-1)) {
     find_step(direction);  // 查找栏开着：在已有命中结果里走一步
@@ -1099,7 +1166,19 @@ void Workspace::find_repeat(int direction) {
 
 void Workspace::find_step(int direction) {
   Tab* t = active();
-  if (!t || t->is_virtual() || find_.query().empty()) return;
+  if (!t || find_.query().empty()) return;
+  if (t->is_diff()) {
+    DiffView* dv = t->diff();
+    if (!dv) return;
+    if (dv->search_count() == 0) {
+      refresh_find(false);
+      if (dv->search_count() == 0) return;
+    }
+    dv->search_step(direction);
+    find_.set_status(dv->search_current() + 1, dv->search_count(), dv->search_truncated());
+    return;
+  }
+  if (t->is_virtual()) return;
   // 文档在查找期间被编辑/撤销过：先重算命中，旧偏移已经不能用来选词了。
   if (find_version_ != t->doc->version()) refresh_find(false);
   if (find_hits_.empty()) {

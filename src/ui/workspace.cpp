@@ -1486,10 +1486,10 @@ void Workspace::text(std::string_view s) {
 // 鼠标落在哪条可拖动分界线上：侧栏竖边（1）或底部面板横边（2）。
 int Workspace::drag_edge_at(double x, double y) const {
   if (zen_) return 0;
-  if (y >= menu_h() && sidebar_open_) {
+  if (y >= menu_h() && y < work_bottom() && sidebar_open_) {
     const bool on_side =
         sidebar_right_ ? (x >= content_right_ - 2 && x <= content_right_ + 6)
-                       : (x >= editor_x_ - 6 && x <= editor_x_ + 2 && editor_x_ > 0);
+                       : (x >= editor_x_ - 8 && x <= editor_x_ + 8 && editor_x_ > 0);
     if (on_side) return 1;
   }
   if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&

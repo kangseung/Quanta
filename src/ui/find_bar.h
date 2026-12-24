@@ -93,6 +93,7 @@ class FindBar {
 
   bool active_ = false;
   bool dragging_ = false;
+  int hot_ = 0;  // 悬停按钮提示：1 上一个 2 下一个 3 大小写 4 全词 5 正则 6 选区内 7 关闭 8 保留大小写 9 替换 10 全部替换
   bool replace_mode_ = false;
   bool case_sensitive_ = false;
   bool whole_word_ = false;

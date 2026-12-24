@@ -8483,6 +8483,20 @@ void test_modal_drag_isolation(const fs::path& root) {
   const core::Json* search_width = saved.find("sidebar_width");
   check(search_width && search_width->is_number() && search_width->number() == 352,
         "搜索页聚焦时仍然能拖侧栏宽度");
+
+  // 打开 Diff 标签时侧栏边界仍可横向拖动。
+  const fs::path diff_left = project / "diff_left.txt";
+  const fs::path diff_right = project / "diff_right.txt";
+  write_file(diff_left, "left\n");
+  write_file(diff_right, "right\n");
+  workspace.compare_files(core::from_path(diff_left), core::from_path(diff_right));
+  workspace.mouse_down(407, 400, false);
+  workspace.mouse_move(460, 400);
+  workspace.mouse_up(460, 400);
+  saved = core::Json::parse(read_file(core::io_path(workspace.state_file_path())));
+  const core::Json* diff_width = saved.find("sidebar_width");
+  check(diff_width && diff_width->is_number() && diff_width->number() == 412,
+        "打开 Diff 标签时侧栏边界仍可横向拖动");
 }
 
 void test_tab_context_reveal(const fs::path& root) {
@@ -16252,6 +16266,28 @@ int main(int argc, char** argv) {
       }
     }
     check(tx > 0, "DiffView 对比正常绘制出可悬停的符号文本");
+    ui::KeyEvent diff_find;
+    diff_find.ctrl = true;
+    diff_find.code = 'f';
+    ws.key(diff_find);
+    ws.text("helper_fn");
+    PositionPainter p_find;
+    ws.draw(p_find);
+    check(painter_has_text(p_find, "1/1"), "DiffView 中 Ctrl+F 可打开查找栏并显示命中计数");
+    ui::KeyEvent enter_find;
+    enter_find.key = ui::Key::Enter;
+    ws.key(enter_find);
+    PositionPainter p_find2;
+    ws.draw(p_find2);
+    check(painter_has_text(p_find2, "1/1"), "DiffView 查找回车可在命中间循环导航");
+    ui::KeyEvent esc_find;
+    esc_find.key = ui::Key::Escape;
+    ws.key(esc_find);
+    PositionPainter p_after_find;
+    ws.draw(p_after_find);
+    check(ws.title().find("old.cpp") != std::string::npos &&
+              !painter_has_text(p_after_find, "1/1"),
+          "DiffView 查找栏按 Esc 只关闭查找而不关闭对比标签");
     ws.mouse_move(tx - 6, ty - 7);
     check(last_cur == 3, "DiffView 正文悬停显示 I-beam 文本光标 3");
     ws.mouse_move(tx + 5, ty - 7);

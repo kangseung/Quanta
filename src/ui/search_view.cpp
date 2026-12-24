@@ -32,10 +32,6 @@ std::vector<std::string> split_patterns(const std::string& text) {
   return out;
 }
 
-/// 四个开关按钮的名字：鼠标指上去必须能看懂，光有 Aa/ab/.*/AB 谁也猜不出来。
-const char* kOptionTips[4] = {
-    "区分大小写（Alt+C）", "全词匹配（Alt+W）", "正则表达式（Alt+R）", "替换时保留大小写（Alt+P）"};
-
 }  // namespace
 
 void SearchView::set_metrics(double advance, double advance_wide, double line_height, double ascent) {
@@ -505,7 +501,24 @@ void SearchView::draw(Painter& p, const Theme& t) {
 
   // 悬停提示：按钮上只有 Aa / ab / .* / AB，不写清楚没人知道是什么。
   if (hot_option_ >= 0 && hot_option_ < 4) {
-    const char* tip = kOptionTips[hot_option_];
+    std::string tip;
+    switch (hot_option_) {
+      case 0:
+        tip = std::string("区分大小写：") +
+              (options_.case_sensitive ? "开（必须大小写一致）" : "关（忽略大小写）") + "（Alt+C）";
+        break;
+      case 1:
+        tip = std::string("全词匹配：") + (options_.whole_word ? "开（只匹配完整单词）" : "关") +
+              "（Alt+W）";
+        break;
+      case 2:
+        tip = std::string("正则表达式：") + (options_.regex ? "开" : "关") + "（Alt+R）";
+        break;
+      default:
+        tip = std::string("替换时保留大小写：") + (options_.preserve_case ? "开" : "关") +
+              "（Alt+P）";
+        break;
+    }
     const Rect opt = option_rect(hot_option_);
     const double tip_w = p.text_width(tip) + 16;
     const double tip_h = lh + 10;

@@ -25,6 +25,7 @@ bool inside(const Rect& r, double x, double y) {
 void FindBar::open(bool replace, std::string_view seed) {
   active_ = true;
   dragging_ = false;
+  hot_ = 0;
   replace_mode_ = replace;
   focus_ = 0;
   index_ = 0;
@@ -43,6 +44,7 @@ void FindBar::open(bool replace, std::string_view seed) {
 void FindBar::close() {
   active_ = false;
   dragging_ = false;
+  hot_ = 0;
   focus_ = 0;
   total_ = 0;
   index_ = 0;
@@ -234,25 +236,29 @@ void FindBar::draw(Painter& p, const Theme& t) {
   field(field_a_, query_, focus_ == 0, "查找", 0);
   if (replace_mode_) field(field_b_, replacement_, focus_ == 1, "替换为", 1);
 
-  const auto button = [&](const Rect& r, std::string_view label, bool hot) {
-    p.fill_rounded(r, 5, hot ? t.selection : t.panel);
-    p.frame_rounded(r, 5, hot ? t.accent : t.border.with_alpha(0.75), 1);
+  const auto button = [&](const Rect& r, std::string_view label, bool active, int id) {
+    const bool hover = hot_ == id;
+    p.fill_rounded(r, 5, active ? t.selection : (hover ? ui_hover(t) : t.panel));
+    p.frame_rounded(r, 5,
+                    active ? t.accent
+                           : (hover ? t.accent.with_alpha(0.65) : t.border.with_alpha(0.75)),
+                    1);
     const double w = p.text_width(label);
     p.text(r.x + (r.w - w) / 2, r.y + (r.h - p.line_height()) / 2 + p.ascent(), label,
-           hot ? t.text_primary : t.text_secondary);
+           active || hover ? t.text_primary : t.text_secondary);
   };
 
-  button(prev_, "↑", false);
-  button(next_, "↓", false);
-  button(case_, "Aa", case_sensitive_);
-  button(word_, "ab", whole_word_);
-  button(regex_btn_, ".*", regex_);
-  button(sel_btn_, "选", in_selection_);
-  button(close_, "×", false);
+  button(prev_, "↑", false, 1);
+  button(next_, "↓", false, 2);
+  button(case_, "Aa", case_sensitive_, 3);
+  button(word_, "ab", whole_word_, 4);
+  button(regex_btn_, ".*", regex_, 5);
+  button(sel_btn_, "选", in_selection_, 6);
+  button(close_, "×", false, 7);
   if (replace_mode_) {
-    button(preserve_, "AB", preserve_case_);
-    button(repl_one_, "替换", false);
-    button(repl_all_, "全部替换", false);
+    button(preserve_, "AB", preserve_case_, 8);
+    button(repl_one_, "替换", false, 9);
+    button(repl_all_, "全部替换", false, 10);
   }
 
   // 计数：放在查找框右端外侧空间（找不到就省略，不挤爆布局）
@@ -271,6 +277,67 @@ void FindBar::draw(Painter& p, const Theme& t) {
       p.fill({x - 4, field_a_.y + 4, w + 8, field_a_.h - 8}, t.panel);
       p.text(x, field_a_.y + (field_a_.h - p.line_height()) / 2 + p.ascent(), status,
              total_ == 0 ? t.syntax_string : t.text_tertiary);
+    }
+  }
+  // 按钮悬停提示：把 Aa / ab / .* / 选 / AB 的含义和当前状态写明。
+  if (hot_ != 0) {
+    Rect target{};
+    std::string tip;
+    switch (hot_) {
+      case 1:
+        target = prev_;
+        tip = "上一个匹配 (Shift+Enter)";
+        break;
+      case 2:
+        target = next_;
+        tip = "下一个匹配 (Enter)";
+        break;
+      case 3:
+        target = case_;
+        tip = std::string("区分大小写：") +
+              (case_sensitive_ ? "开（大小写必须一致）" : "关（忽略大小写）");
+        break;
+      case 4:
+        target = word_;
+        tip = std::string("全词匹配：") + (whole_word_ ? "开（只匹配完整单词）" : "关");
+        break;
+      case 5:
+        target = regex_btn_;
+        tip = std::string("正则表达式：") + (regex_ ? "开" : "关");
+        break;
+      case 6:
+        target = sel_btn_;
+        tip = "仅在选区内查找";
+        break;
+      case 7:
+        target = close_;
+        tip = "关闭查找栏 (Esc)";
+        break;
+      case 8:
+        target = preserve_;
+        tip = std::string("替换时保留大小写：") + (preserve_case_ ? "开" : "关");
+        break;
+      case 9:
+        target = repl_one_;
+        tip = "替换当前匹配";
+        break;
+      case 10:
+        target = repl_all_;
+        tip = "全部替换";
+        break;
+      default: break;
+    }
+    if (!tip.empty()) {
+      const double tw = p.text_width(tip) + 16.0;
+      const double th = p.line_height() + 10.0;
+      const double tx = std::clamp(target.x + (target.w - tw) / 2.0, box_.x,
+                                   std::max(box_.x, box_.right() - tw));
+      const Rect tip_box{tx, target.bottom() + 6.0, tw, th};
+      draw_soft_shadow(p, tip_box, 6.0);
+      p.fill_rounded(tip_box, 5.0, t.elevated);
+      p.frame_rounded(tip_box, 5.0, t.border, 1.0);
+      p.text(tip_box.x + 8.0, tip_box.y + (th - p.line_height()) / 2.0 + p.ascent(), tip,
+             t.text_primary);
     }
   }
 }
@@ -495,10 +562,35 @@ FindAction FindBar::mouse_down(double x, double y, bool shift) {
   return FindAction::Nothing;
 }
 
-void FindBar::mouse_move(double x, double) {
-  if (active_ && dragging_) {
+void FindBar::mouse_move(double x, double y) {
+  if (!active_) return;
+  if (dragging_) {
     move_cursor(offset_at(focus_ == 0 ? 0 : 1, x), true);
+    return;
   }
+  layout();
+  if (inside(prev_, x, y))
+    hot_ = 1;
+  else if (inside(next_, x, y))
+    hot_ = 2;
+  else if (inside(case_, x, y))
+    hot_ = 3;
+  else if (inside(word_, x, y))
+    hot_ = 4;
+  else if (inside(regex_btn_, x, y))
+    hot_ = 5;
+  else if (inside(sel_btn_, x, y))
+    hot_ = 6;
+  else if (inside(close_, x, y))
+    hot_ = 7;
+  else if (replace_mode_ && inside(preserve_, x, y))
+    hot_ = 8;
+  else if (replace_mode_ && inside(repl_one_, x, y))
+    hot_ = 9;
+  else if (replace_mode_ && inside(repl_all_, x, y))
+    hot_ = 10;
+  else
+    hot_ = 0;
 }
 
 void FindBar::mouse_up() { dragging_ = false; }

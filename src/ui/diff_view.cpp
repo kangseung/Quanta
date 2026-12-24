@@ -1,9 +1,13 @@
 #include "ui/diff_view.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <regex>
+#include <tuple>
 
 #include "core/diff.h"
+#include "core/search.h"
 #include "core/text.h"
 
 namespace ui {
@@ -16,6 +20,7 @@ constexpr double kDiffMapW = 20.0;
 constexpr double kDiffMapMargin = 2.0;
 constexpr double kHScrollH = 12.0;
 constexpr double kMapThumbMinH = 32.0;
+constexpr size_t kMaxSearchHits = 5000;
 
 double scrollbar_thumb_h(double body_h, int vis, int count) {
   if (body_h <= 0 || count <= 0) return 0.0;
@@ -269,6 +274,10 @@ void DiffView::open(std::string title, const std::string& old_text, const std::s
   nav_row_ = -1;
   nav_lo_ = 0;
   nav_hi_ = 0;
+  search_hits_.clear();
+  search_cur_ = static_cast<size_t>(-1);
+  search_query_.clear();
+  search_truncated_ = false;
   clear_selection();
   layout_.valid = false;
   wrap_dirty_ = true;
@@ -477,6 +486,178 @@ void DiffView::clear_selection() {
   sel_side_ = SelSide::NoSide;
   selecting_ = false;
   ++ui_rev_;
+}
+
+void DiffView::search_clear() {
+  if (search_hits_.empty() && search_cur_ == static_cast<size_t>(-1)) return;
+  search_hits_.clear();
+  search_cur_ = static_cast<size_t>(-1);
+  search_truncated_ = false;
+  ++ui_rev_;
+}
+
+void DiffView::search_focus_current() {
+  if (search_cur_ >= search_hits_.size()) return;
+  const SearchHit& hit = search_hits_[search_cur_];
+  int target_row = hit.row;
+  if (wrap_) {
+    for (size_t i = 0; i < wrapped_.size(); ++i) {
+      if (wrapped_[i].row == hit.row) {
+        target_row = static_cast<int>(i);
+        break;
+      }
+    }
+  }
+  const int count = total_rows();
+  const int vis = rows_visible();
+  const double max_pos = ScrollModel::max_scroll(count, vis);
+  vscroll_.pos = std::clamp(static_cast<double>(target_row) - vis / 3.0, 0.0, max_pos);
+  ++vscroll_.rev;
+  if (!wrap_ && layout_.valid) {
+    const std::string& text = side_row_text(hit.row, hit.side);
+    const double x0 = slice_advance(text, 0, std::min(hit.off, text.size()), adv_, adv_wide_);
+    const double x1 = slice_advance(text, 0,
+                                    std::min(text.size(), hit.off + hit.len), adv_, adv_wide_);
+    const double w = std::max(adv_ * 0.6, x1 - x0);
+    const double code_w = std::max(adv_ * 4.0, layout_.code_w);
+    if (x0 < scroll_x_) scroll_x_ = x0;
+    if (x0 + w > scroll_x_ + code_w) scroll_x_ = x0 + w - code_w;
+    scroll_x_ = std::clamp(scroll_x_, 0.0, std::max(0.0, max_scroll_x_));
+  }
+  clamp_scroll();
+  ++ui_rev_;
+}
+
+void DiffView::search_set(std::string query, bool case_sensitive, bool whole_word, bool regex,
+                          bool focus) {
+  search_query_ = std::move(query);
+  search_cs_ = case_sensitive;
+  search_whole_ = whole_word;
+  search_regex_ = regex;
+  search_truncated_ = false;
+  search_hits_.clear();
+  search_cur_ = static_cast<size_t>(-1);
+  if (!search_query_.empty()) {
+    const auto word_char = [](char c) {
+      return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    };
+    std::regex re;
+    bool re_ok = !regex;
+    if (regex && core::regex_safety_error(search_query_).empty()) {
+      try {
+        std::regex::flag_type flags = std::regex::ECMAScript;
+        if (!case_sensitive) flags |= std::regex::icase;
+        re = std::regex(search_query_, flags);
+        re_ok = true;
+      } catch (const std::regex_error&) {
+        re_ok = false;
+      }
+    }
+    const auto add_matches = [&](const std::string& text, SelSide side, int row) {
+      if (search_hits_.size() >= kMaxSearchHits) {
+        search_truncated_ = true;
+        return;
+      }
+      if (regex) {
+        if (!re_ok) return;
+        for (std::sregex_iterator it(text.begin(), text.end(), re), end; it != end; ++it) {
+          if (search_hits_.size() >= kMaxSearchHits) {
+            search_truncated_ = true;
+            return;
+          }
+          const size_t pos = static_cast<size_t>(it->position());
+          const size_t len = static_cast<size_t>(it->length());
+          if (whole_word &&
+              ((pos > 0 && word_char(text[pos - 1])) ||
+               (pos + len < text.size() && word_char(text[pos + len]))))
+            continue;
+          search_hits_.push_back({side, row, pos, len});
+        }
+        return;
+      }
+      const size_t qn = search_query_.size();
+      const auto eq = [case_sensitive](char a, char b) {
+        if (case_sensitive) return a == b;
+        return std::tolower(static_cast<unsigned char>(a)) ==
+               std::tolower(static_cast<unsigned char>(b));
+      };
+      for (size_t i = 0; i + qn <= text.size(); ++i) {
+        bool ok = true;
+        for (size_t k = 0; k < qn; ++k) {
+          if (!eq(text[i + k], search_query_[k])) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+        if (whole_word &&
+            ((i > 0 && word_char(text[i - 1])) ||
+             (i + qn < text.size() && word_char(text[i + qn]))))
+          continue;
+        if (search_hits_.size() >= kMaxSearchHits) {
+          search_truncated_ = true;
+          return;
+        }
+        search_hits_.push_back({side, row, i, qn});
+      }
+    };
+    for (int row = 0; row < static_cast<int>(rows_.size()); ++row) {
+      const Row& r = rows_[static_cast<size_t>(row)];
+      if (r.kind == Kind::Same) {
+        if (r.b >= 0)
+          add_matches(r.text_b, SelSide::Right, row);
+        else if (r.a >= 0)
+          add_matches(r.text_a, SelSide::Left, row);
+      } else if (r.kind == Kind::Del) {
+        if (r.a >= 0) add_matches(r.text_a, SelSide::Left, row);
+      } else if (r.kind == Kind::Add) {
+        if (r.b >= 0) add_matches(r.text_b, SelSide::Right, row);
+      } else {
+        if (r.a >= 0) add_matches(r.text_a, SelSide::Left, row);
+        if (r.b >= 0 && !search_truncated_) add_matches(r.text_b, SelSide::Right, row);
+      }
+      if (search_truncated_) break;
+    }
+  }
+  if (search_hits_.empty()) {
+    ++ui_rev_;
+    return;
+  }
+  const int total = total_rows();
+  const int first_vis = vscroll_.first_row(total);
+  int top_row = first_vis;
+  if (wrap_ && first_vis >= 0 && first_vis < static_cast<int>(wrapped_.size()))
+    top_row = wrapped_[static_cast<size_t>(first_vis)].row;
+  size_t idx = search_hits_.size() - 1;
+  for (size_t i = 0; i < search_hits_.size(); ++i) {
+    if (search_hits_[i].row >= top_row) {
+      idx = i;
+      break;
+    }
+  }
+  search_cur_ = idx;
+  if (focus) {
+    search_focus_current();
+  } else {
+    ++ui_rev_;
+  }
+}
+
+void DiffView::search_step(int direction) {
+  if (search_hits_.empty()) return;
+  if (direction == 0) {
+    search_focus_current();
+    return;
+  }
+  const size_t n = search_hits_.size();
+  if (search_cur_ == static_cast<size_t>(-1)) {
+    search_cur_ = direction > 0 ? 0 : n - 1;
+  } else if (direction > 0) {
+    search_cur_ = (search_cur_ + 1) % n;
+  } else {
+    search_cur_ = (search_cur_ + n - 1) % n;
+  }
+  search_focus_current();
 }
 
 bool DiffView::selection_row_range(int row, SelSide side, size_t& lo, size_t& hi) const {
@@ -1131,6 +1312,39 @@ void DiffView::draw(Painter& p, const Theme& t) {
   max_scroll_x_ = wrap_ ? 0.0 : std::max(0.0, max_line_w_ - code_w + 20.0);
   if (scroll_x_ > max_scroll_x_) scroll_x_ = max_scroll_x_;
 
+  const auto draw_search_row = [&](int row_i, SelSide side, double y, double origin_x,
+                                   size_t off, size_t len, const std::string& text) {
+    if (search_hits_.empty()) return;
+    const int side_key = side == SelSide::Right ? 1 : 0;
+    auto it = std::lower_bound(
+        search_hits_.begin(), search_hits_.end(), std::tuple<int, int, size_t>{row_i, side_key, 0},
+        [](const SearchHit& h, const std::tuple<int, int, size_t>& key) {
+          return std::tuple<int, int, size_t>{
+                     h.row, h.side == SelSide::Right ? 1 : 0, h.off} < key;
+        });
+    for (; it != search_hits_.end() && it->row == row_i && it->side == side; ++it) {
+      const bool zero = it->len == 0;
+      size_t s0 = 0;
+      size_t s1 = 0;
+      if (zero) {
+        if (it->off < off || it->off > off + len) continue;
+        s0 = it->off;
+        s1 = it->off;
+      } else {
+        s0 = std::max(it->off, off);
+        s1 = std::min(it->off + it->len, off + len);
+        if (s1 <= s0) continue;
+      }
+      const double dx0 = origin_x + slice_advance(text, off, s0, adv_, adv_wide_);
+      const double dx1 =
+          zero ? dx0 : origin_x + slice_advance(text, off, s1, adv_, adv_wide_);
+      const double w = zero ? adv_ * 0.6 : dx1 - dx0;
+      if (w <= 0) continue;
+      const bool cur = static_cast<size_t>(it - search_hits_.begin()) == search_cur_;
+      p.fill(Rect{dx0, y, w, lh_}, t.syntax_type.with_alpha(cur ? 0.55 : 0.20));
+    }
+  };
+
   // 行号槽分隔线与中线
   p.fill({left_pane.x + gutter_w, top, 1, body_h}, t.hairline);
   p.fill({right_pane.x + gutter_w, top, 1, body_h}, t.hairline);
@@ -1170,6 +1384,7 @@ void DiffView::draw(Painter& p, const Theme& t) {
           if (dx1 > dx0) p.fill(Rect{dx0, y, dx1 - dx0, lh_}, del_word);
         }
       }
+      draw_search_row(row_i, SelSide::Left, y, origin_x, off, len, rp->text_a);
       size_t sel_lo = 0;
       size_t sel_hi = 0;
       if (selection_row_range(row_i, SelSide::Left, sel_lo, sel_hi)) {
@@ -1233,6 +1448,7 @@ void DiffView::draw(Painter& p, const Theme& t) {
           if (dx1 > dx0) p.fill(Rect{dx0, y, dx1 - dx0, lh_}, add_word);
         }
       }
+      draw_search_row(row_i, SelSide::Right, y, origin_x, off, len, rp->text_b);
       size_t sel_lo = 0;
       size_t sel_hi = 0;
       if (selection_row_range(row_i, SelSide::Right, sel_lo, sel_hi)) {

@@ -1022,6 +1022,35 @@ void test_find_bar_preserve_case_toggle() {
   plain.open(false, "target");
   plain.draw(painter, theme);
   check(!plain.preserve_case(), "纯查找模式不启用保留大小写");
+
+  ui::FindBar tips;
+  tips.set_metrics(8, 16, 20, 14);
+  tips.place({0, 0, 800, 600});
+  tips.open(false, "target");
+  tips.draw(painter, theme);
+  auto drawn_text_contains = [&painter](const std::string& needle) {
+    return std::any_of(painter.texts.begin(), painter.texts.end(), [&](const std::string& s) {
+      return s.find(needle) != std::string::npos;
+    });
+  };
+  // Aa / ab / .* / 选 按钮悬停提示：坐标来自 place() 的固定布局。
+  tips.mouse_move(665, 30);
+  painter.texts.clear();
+  tips.draw(painter, theme);
+  check(drawn_text_contains("区分大小写") && drawn_text_contains("忽略大小写"),
+        "查找栏 Aa 按钮悬停提示说明区分大小写及当前状态");
+  tips.mouse_move(625, 30);
+  painter.texts.clear();
+  tips.draw(painter, theme);
+  check(drawn_text_contains("全词匹配"), "查找栏 ab 按钮悬停提示说明全词匹配");
+  tips.mouse_move(585, 30);
+  painter.texts.clear();
+  tips.draw(painter, theme);
+  check(drawn_text_contains("正则表达式"), "查找栏 .* 按钮悬停提示说明正则表达式");
+  tips.mouse_move(545, 30);
+  painter.texts.clear();
+  tips.draw(painter, theme);
+  check(drawn_text_contains("仅在选区内查找"), "查找栏 选 按钮悬停提示说明选区内查找");
 }
 
 void test_picker_find_long_query() {
@@ -3417,6 +3446,36 @@ void test_diff_view_clip_and_scroll() {
       if (!e.text.empty() && e.text[0] == 'a') text_after = e.x;
     check(text_before > 0 && text_after < text_before - 1000,
           "DiffView 点击底部横向滚动条可横向滚动代码");
+  }
+
+  {
+    ui::DiffView s;
+    s.set_metrics(8, 16, 20, 14);
+    s.place({0, 0, 800, 300});
+    s.open("search.cpp", "int alpha = 1;\nint beta = 2;\n", "int alpha = 1;\nint gamma = 3;\n",
+           core::Lang::Plain);
+    DiffPainter sp;
+    s.draw(sp, theme);
+    s.search_set("alpha", false, false, false, true);
+    check(s.search_count() == 1 && s.search_current() == 0,
+          "DiffView 支持查找且相同内容行不重复计数");
+    DiffPainter sp2;
+    s.draw(sp2, theme);
+    bool has_match_fill = false;
+    for (size_t i = 0; i < sp2.fills.size(); ++i) {
+      const ui::Color c = sp2.fill_colors[i];
+      if (std::abs(c.a - 0.55) < 0.01 && sp2.fills[i].h >= 19.0 && sp2.fills[i].w > 0)
+        has_match_fill = true;
+    }
+    check(has_match_fill, "DiffView 查找命中绘制高亮底色");
+    s.search_set("int", false, false, false, true);
+    check(s.search_count() == 3, "DiffView 查找覆盖两侧差异行且同内容行去重");
+    s.search_step(1);
+    check(s.search_current() == 1, "DiffView 查找可跳到下一个匹配");
+    s.search_step(-1);
+    check(s.search_current() == 0, "DiffView 查找可回到上一个匹配");
+    s.search_clear();
+    check(s.search_count() == 0, "DiffView 清空查找会移除命中");
   }
 
   {
