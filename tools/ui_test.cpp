@@ -2068,7 +2068,8 @@ void test_editor_vertical_utf8_boundary() {
   ui::EditorView scrolled_view(scrolled, theme);
   scrolled_view.set_metrics(8, 16, 20, 14);
   scrolled_view.resize(800, 600);
-  scrolled_view.goto_position(0, 100);
+  scrolled_view.to_line_end(false);
+  for (int i = 0; i < 100; ++i) scrolled_view.move(-1, 0, false);
   const bool was_scrolled = scrolled_view.horizontal_scroll() > 0;
   scrolled_view.move(0, 1, false);
   check(was_scrolled && scrolled_view.cursor_offset() == scrolled.line_begin(1) + 100,
@@ -2306,7 +2307,8 @@ void test_editor_horizontal_scroll() {
   ui::EditorView view(doc, theme);
   view.set_metrics(8, 16, 20, 14);
   view.resize(800, 600);
-  view.goto_position(0, 999);
+  view.to_line_end(false);
+  view.move(-1, 0, false);
   check(view.horizontal_scroll() > 0, "长行末尾光标触发水平滚动");
   double x = 0;
   double y = 0;
@@ -2335,8 +2337,13 @@ void test_editor_horizontal_scroll() {
   view.scroll_horizontal(-1000000);
   check(view.horizontal_scroll() == 0, "手动水平滚动最小值限制为零");
   view.goto_position(0, 999);
+  check(view.horizontal_scroll() == 0, "任意跳转默认横向左对齐，水平滚动条回到最左端");
   view.set_word_wrap(true);
   check(view.horizontal_scroll() == 0, "开启折行后清除水平滚动");
+  view.set_word_wrap(false);
+  view.scroll_horizontal(400);
+  view.goto_position_centered(0, 5);
+  check(view.horizontal_scroll() == 0, "跳转居中定位时横向回到左对齐");
 }
 
 void test_editor_long_line_draw_limit() {
@@ -3144,7 +3151,10 @@ void test_diff_view_clip_and_scroll() {
       current_clip = r;
       clips.push_back(r);
     }
-    void fill(ui::Rect, ui::Color) override {}
+    void fill(ui::Rect r, ui::Color c) override {
+      fills.push_back(r);
+      fill_colors.push_back(c);
+    }
     void frame(ui::Rect, ui::Color, double) override {}
     void image(ui::Rect, const unsigned char*, int, int) override {}
     void text(double x, double baseline, std::string_view t, ui::Color c) override {
@@ -3163,6 +3173,8 @@ void test_diff_view_clip_and_scroll() {
     std::vector<ui::Rect> stack;
     std::vector<ui::Rect> clips;
     std::vector<Entry> entries;
+    std::vector<ui::Rect> fills;
+    std::vector<ui::Color> fill_colors;
   };
 
   std::string old_text;
@@ -3280,8 +3292,130 @@ void test_diff_view_clip_and_scroll() {
     check(sb.scroll_pos() > 50.0, "DiffView 滚动条滑块可按住拖动");
   }
 
-  check(diff.mouse_down(close_x, close_y) && !diff.visible(),
-        "DiffView 点击标题栏关闭按钮可退出对比");
+  bool close_requested = false;
+  diff.set_close_request([&] { close_requested = true; });
+  check(diff.mouse_down(close_x, close_y) && close_requested && diff.visible(),
+        "DiffView 点击标题栏关闭按钮先请求确认而不直接关闭");
+  close_requested = false;
+  diff.key(key(ui::Key::Escape));
+  check(close_requested && diff.visible(), "DiffView 按 Esc 也先请求确认而不直接关闭");
+
+  {
+    ui::DiffView sel;
+    sel.set_metrics(8, 16, 20, 14);
+    sel.place({0, 0, 800, 300});
+    sel.open("sel.cpp", "alpha one\ngamma delta\n", "alpha BET\ngamma delta\n",
+             core::Lang::Plain);
+    DiffPainter sp;
+    sel.draw(sp, theme);
+    double x0 = -1, y0 = -1, x1 = -1, y1 = -1;
+    for (const auto& e : sp.entries) {
+      if (e.text == "alpha BET") {
+        x0 = e.x;
+        y0 = e.baseline;
+      }
+      if (e.text == "gamma delta") {
+        x1 = e.x;
+        y1 = e.baseline;
+      }
+    }
+    sel.mouse_down(x0 + 6 * 8 + 1, y0 - 7);
+    sel.mouse_move_changed(x1 + 5 * 8 + 1, y1 - 7);
+    sel.mouse_up();
+    check(sel.has_selection() && sel.selection_text() == "BET\ngamma",
+          "DiffView 支持鼠标跨行拖选左右文本并生成选区文本");
+    DiffPainter sp2;
+    sel.draw(sp2, theme);
+    bool has_sel_fill = false;
+    for (size_t i = 0; i < sp2.fills.size(); ++i) {
+      const ui::Color c = sp2.fill_colors[i];
+      if (c.r == theme.selection.r && c.g == theme.selection.g && c.b == theme.selection.b &&
+          sp2.fills[i].w > 0 && sp2.fills[i].h >= 19.0)
+        has_sel_fill = true;
+    }
+    check(has_sel_fill, "DiffView 选中文本绘制可见选区高亮");
+  }
+
+  {
+    ui::DiffView mapv;
+    mapv.set_metrics(8, 16, 20, 14);
+    mapv.place({0, 0, 800, 400});
+    std::string a;
+    std::string b;
+    for (int i = 0; i < 400; ++i) {
+      const std::string line = "line " + std::to_string(i) + "\n";
+      a += line;
+      b += i == 380 ? "line 380 CHANGED\n" : line;
+    }
+    mapv.open("map.cpp", a, b);
+    DiffPainter mp;
+    mapv.draw(mp, theme);
+    bool has_block = false;
+    ui::Rect block{};
+    for (size_t i = 0; i < mp.fills.size(); ++i) {
+      const ui::Color c = mp.fill_colors[i];
+      const ui::Rect r = mp.fills[i];
+      if (r.x > 780 && r.w >= 5.0 && r.h >= 4.5 &&
+          (c.r > c.g + 0.15 || c.g > c.r + 0.15)) {
+        has_block = true;
+        block = r;
+      }
+    }
+    check(has_block, "DiffView 右侧 code map 用连续红绿块醒目标出改动区间");
+    mapv.scroll(-10000.0, false);
+    const double before = mapv.scroll_pos();
+    mapv.mouse_down(block.x + block.w / 2, block.y + block.h / 2);
+    mapv.mouse_up();
+    check(before == 0.0 && mapv.scroll_pos() > 300.0,
+          "DiffView 点击右侧改动色块可跳到对应改动位置");
+  }
+
+  {
+    ui::DiffView nav;
+    nav.set_metrics(8, 16, 20, 14);
+    nav.place({0, 0, 800, 300});
+    nav.open("nav.cpp", "  old_fn\n", "  helper_fn\n", core::Lang::Plain);
+    DiffPainter np;
+    nav.draw(np, theme);
+    double old_x = -1, old_y = -1, new_x = -1, new_y = -1;
+    for (const auto& e : np.entries) {
+      if (e.text == "  old_fn") {
+        old_x = e.x;
+        old_y = e.baseline;
+      }
+      if (e.text == "  helper_fn") {
+        new_x = e.x;
+        new_y = e.baseline;
+      }
+    }
+    nav.update_nav_hover(new_x + 2 * 8 + 1, new_y - 7);
+    check(nav.has_nav_link(), "DiffView 鼠标瞄准函数/变量时自动进入可跳转链接状态");
+    DiffPainter np2;
+    nav.draw(np2, theme);
+    bool has_underline = false;
+    for (size_t i = 0; i < np2.fills.size(); ++i) {
+      const ui::Color c = np2.fill_colors[i];
+      const ui::Rect r = np2.fills[i];
+      if (c.r == theme.accent.r && c.g == theme.accent.g && c.b == theme.accent.b &&
+          r.h > 1.0 && r.h < 1.5 && r.w >= 4.0)
+        has_underline = true;
+    }
+    check(has_underline, "DiffView 鼠标瞄准符号时自动在下方绘制下划线");
+    ui::DiffView::NavTarget got;
+    bool clicked = false;
+    nav.set_on_goto_definition([&](const ui::DiffView::NavTarget& t) {
+      got = t;
+      clicked = true;
+    });
+    nav.mouse_down(new_x + 2 * 8 + 1, new_y - 7, true);
+    check(clicked && got.new_side && got.line == 0 && got.raw_col == 2 &&
+              got.word == "helper_fn",
+          "DiffView Ctrl+点击右侧符号回调定义跳转目标");
+    clicked = false;
+    nav.mouse_down(old_x + 2 * 8 + 1, old_y - 7, true);
+    check(clicked && !got.new_side && got.line == 0 && got.raw_col == 2 && got.word == "old_fn",
+          "DiffView Ctrl+点击左侧符号回调定义跳转目标");
+  }
 
   ui::DiffView hl_diff;
   hl_diff.set_metrics(8, 16, 20, 14);

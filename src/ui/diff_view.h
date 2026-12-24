@@ -3,6 +3,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/git_model.h"
@@ -48,6 +49,32 @@ class DiffView {
   }
   void set_word_wrap(bool on);
   bool word_wrap() const { return wrap_; }
+  /// 点击右上角关闭或按 Esc 时走这个回调（由 Workspace 弹确认）；未设置时保持原行为。
+  void set_close_request(std::function<void()> cb) { close_request_ = std::move(cb); }
+  /// Ctrl+悬停下划线 / Ctrl+点击跳转定义所需的目标信息。
+  struct NavTarget {
+    bool new_side = true;
+    int line = 0;        // 该侧原始文件的 0 基行号
+    size_t raw_col = 0;  // 原始行内的字节偏移
+    std::string word;
+  };
+  void set_on_goto_definition(std::function<void(const NavTarget&)> cb) {
+    on_goto_definition_ = std::move(cb);
+  }
+  void set_nav_paths(std::string old_path, std::string new_path);
+  bool has_nav_link() const { return nav_row_ >= 0; }
+  bool over_text(double x, double y) const;
+  void update_nav_hover(double x, double y);
+  void clear_nav_link();
+  const std::string& raw_text(bool new_side) const { return new_side ? new_raw_ : old_raw_; }
+  const std::string& source_path(bool new_side) const {
+    return new_side ? new_path_ : old_path_;
+  }
+  std::string_view raw_line(bool new_side, int line) const;
+  uint64_t open_serial() const { return open_serial_; }
+  bool has_selection() const;
+  std::string selection_text() const;
+  void clear_selection();
   void draw(Painter& p, const Theme& t);
   /// 返回 true 表示事件被吃掉了。
   bool key(const KeyEvent& ev);
@@ -56,7 +83,7 @@ class DiffView {
   uint64_t content_revision() const { return ui_rev_; }
   uint64_t scroll_revision() const { return rev_mix_double(vscroll_.rev, scroll_x_); }
   const std::string& title() const { return title_; }
-  bool mouse_down(double x, double y);
+  bool mouse_down(double x, double y, bool ctrl = false);
   void mouse_move(double x, double y);
   bool mouse_move_changed(double x, double y);
   void mouse_up();
@@ -86,6 +113,29 @@ class DiffView {
     size_t b_len = 0;
     bool head = true;
   };
+  enum class SelSide { NoSide, Left, Right };
+  struct TextPos {
+    int row = 0;
+    size_t off = 0;
+    bool operator==(const TextPos& o) const { return row == o.row && off == o.off; }
+  };
+  struct LayoutCache {
+    Rect left_pane{};
+    Rect right_pane{};
+    double top = 0;
+    double body_h = 0;
+    double gutter_w = 0;
+    double code_w = 0;
+    double frac_y = 0;
+    int first = 0;
+    int count = 0;
+    int vis = 0;
+    bool valid = false;
+  };
+  struct MapBlock {
+    Rect box;
+    int row = 0;
+  };
 
   void build(const std::string& old_text, const std::string& new_text, core::Lang lang_a,
              core::Lang lang_b);
@@ -93,9 +143,17 @@ class DiffView {
   int total_rows() const;
   double title_height() const;
   int rows_visible() const;
-  bool scrollbar_geom(double& top, double& track_h, double& thumb_y, double& thumb_h) const;
   void drag_scrollbar_to(double y);
   void clamp_scroll();
+  void request_close();
+  bool row_has_text(int row, SelSide side) const;
+  int nearest_row_with_text(int row, SelSide side) const;
+  bool selection_row_range(int row, SelSide side, size_t& lo, size_t& hi) const;
+  const std::string& side_row_text(int row, SelSide side) const;
+  bool hit_text(double x, double y, SelSide side_hint, SelSide& out_side, TextPos& out_pos) const;
+  bool nav_target_at(double x, double y, NavTarget& target, int& out_row, size_t& out_lo,
+                     size_t& out_hi) const;
+  void update_selection_to(double x, double y);
 
   std::string title_;
   bool show_title_ = true;
@@ -111,7 +169,6 @@ class DiffView {
   int first_diff_row_ = -1;
   ScrollModel vscroll_;
   bool scroll_drag_ = false;
-  double scroll_grab_ = 0.0;
   double scroll_x_ = 0;
   double max_scroll_x_ = 0;
   int added_ = 0;
@@ -131,6 +188,25 @@ class DiffView {
   int hover_hunk_row_ = -1;
   bool hover_known_ = false;
   bool hover_ever_ = false;
+  SelSide sel_side_ = SelSide::NoSide;
+  TextPos sel_anchor_{};
+  TextPos sel_cursor_{};
+  bool selecting_ = false;
+  std::function<void()> close_request_;
+  std::function<void(const NavTarget&)> on_goto_definition_;
+  std::string old_raw_;
+  std::string new_raw_;
+  std::string old_path_;
+  std::string new_path_;
+  std::vector<size_t> old_line_off_;
+  std::vector<size_t> new_line_off_;
+  uint64_t open_serial_ = 0;
+  bool nav_side_new_ = true;
+  int nav_row_ = -1;
+  size_t nav_lo_ = 0;
+  size_t nav_hi_ = 0;
+  LayoutCache layout_;
+  std::vector<MapBlock> map_blocks_;
 
   Rect area_;
   double adv_ = 8;

@@ -303,6 +303,8 @@ class EditorView {
   bool try_expand_snippet(const std::string& ext);
   /// 把光标移到指定行和 UTF-8 字节列（LSP/内部跳转定位用）。
   void goto_position(int row, size_t column);
+  /// 同 goto_position，但把目标行放到视口垂直居中位置。
+  void goto_position_centered(int row, size_t column);
   /// 把光标移到指定行和用户可见字符列（0 基，供“转到行:列”使用）。
   void goto_character(int row, size_t column);
   /// 外部格式化／WorkspaceEdit 替换全文后，收敛旧光标、选区和折叠状态。

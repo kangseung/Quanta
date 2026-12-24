@@ -279,12 +279,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_CLOSE:
-      if (app->ws->dirty()) {
-        app->ws->request_quit();  // 弹确认菜单，用户在菜单里决定是否退出
-        app->dirty = true;        // 非输入消息也必须立即显示确认菜单
-      } else {
-        ::PostQuitMessage(0);
-      }
+      app->ws->request_quit();  // 无论是否有未保存改动，都由 Workspace 弹确认菜单
+      app->dirty = true;        // 非输入消息也必须立即显示确认菜单
       return 0;
     case WM_SIZE:
       if (LOWORD(lparam) > 0 && HIWORD(lparam) > 0) {

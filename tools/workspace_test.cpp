@@ -9352,8 +9352,12 @@ void test_timeline_commit_diff_click(const fs::path& root) {
     }
     return false;
   };
-  check(before_x > 0 && click_diff_close() && !shown("def5678  demo.cpp"),
-        "点击 DiffView 标题栏关闭按钮可关闭差异视图");
+  check(before_x > 0 && click_diff_close() && shown("def5678  demo.cpp"),
+        "点击 DiffView 标题栏关闭按钮先弹确认而不直接关闭");
+  ui::KeyEvent confirm_close;
+  confirm_close.key = ui::Key::Enter;
+  workspace.key(confirm_close);
+  check(!shown("def5678  demo.cpp"), "确认关闭后点击标题栏关闭按钮才退出差异视图");
 }
 
 void test_diff_tab_split_scroll_and_lifecycle(const fs::path& root) {
@@ -9377,6 +9381,32 @@ void test_diff_tab_split_scroll_and_lifecycle(const fs::path& root) {
   workspace.compare_files(left.string(), right.string());
   check(workspace.tab_count() == 2 && workspace.active_tab_index() == 1 && !workspace.dirty(),
         "对比差异以独立标签页打开且不产生脏标记");
+  MemoryClipboard diff_clip;
+  workspace.set_clipboard(&diff_clip);
+  PositionPainter p_sel;
+  workspace.draw(p_sel);
+  double sel_x = -1;
+  double sel_y = -1;
+  std::string sel_text;
+  for (const auto& e : p_sel.entries) {
+    if (e.text.find("b_line_0") != std::string::npos) {
+      sel_x = e.x;
+      sel_y = e.baseline;
+      sel_text = e.text;
+      break;
+    }
+  }
+  if (sel_x >= 0) {
+    workspace.mouse_down(sel_x + 0.5, sel_y - 7, false);
+    workspace.mouse_move(sel_x + static_cast<double>(sel_text.size()) * 8.0 + 0.5, sel_y - 7);
+    workspace.mouse_up(sel_x + static_cast<double>(sel_text.size()) * 8.0 + 0.5, sel_y - 7);
+    ui::KeyEvent copy_ev;
+    copy_ev.ctrl = true;
+    copy_ev.code = 'c';
+    workspace.key(copy_ev);
+  }
+  check(sel_x >= 0 && diff_clip.value == sel_text && diff_clip.value.find("b_line_0") != std::string::npos,
+        "DiffView 拖选文本后按 Ctrl+C 可复制选区内容");
 
   bool save_dialog_called = false;
   workspace.pick_save_file = [&](const std::string&) {
@@ -9424,8 +9454,12 @@ void test_diff_tab_split_scroll_and_lifecycle(const fs::path& root) {
   ui::KeyEvent esc;
   esc.key = ui::Key::Escape;
   workspace.key(esc);
+  check(workspace.tab_count() == 2, "按 Esc 关闭 Diff 标签页前先弹确认");
+  ui::KeyEvent confirm_esc;
+  confirm_esc.key = ui::Key::Enter;
+  workspace.key(confirm_esc);
   check(workspace.tab_count() == 1 && workspace.active_tab_index() == 0,
-        "按 Esc 可关闭当前 Diff 标签页并切回代码标签");
+        "确认按 Esc 关闭后可切回代码标签");
   workspace.mouse_move(48 + 240 + 120, 200);
   check(last_cursor == 3, "编辑器正文区域显示 I 形文本光标");
   workspace.mouse_move(48 + 240 + 20, 200);
@@ -9480,14 +9514,34 @@ void test_quit_discard_clears_recovery(const fs::path& root) {
   };
   check(recovery_count() == 1, "脏文档的热退出快照已经落盘");
   workspace.request_quit();
-  ui::KeyEvent down;
-  down.key = ui::Key::Down;
-  workspace.key(down);
+  ui::KeyEvent left;
+  left.key = ui::Key::Left;
+  workspace.key(left);
   ui::KeyEvent enter;
   enter.key = ui::Key::Enter;
   workspace.key(enter);
   check(workspace.quit(), "选择「不保存，直接退出」后程序退出");
   check(recovery_count() == 0, "不保存退出会清掉恢复快照，下次启动不会复活被丢弃的编辑");
+  {
+    ui::Workspace clean(ui::Theme{});
+    clean.set_metrics(8, 16, 20, 15);
+    clean.resize(1280, 860);
+    clean.request_quit();
+    check(!clean.quit(), "即使没有未保存文件，退出程序也先弹确认");
+    PositionPainter dlg;
+    clean.draw(dlg);
+    check(painter_has_text(dlg, "确定要退出 Quanta 吗？") && painter_has_text(dlg, "取消"),
+          "退出确认使用居中模态弹窗而不是右键菜单");
+    ui::KeyEvent esc_exit;
+    esc_exit.key = ui::Key::Escape;
+    clean.key(esc_exit);
+    check(!clean.quit(), "退出确认弹窗按 Esc 取消后程序保持运行");
+    clean.request_quit();
+    ui::KeyEvent confirm_quit;
+    confirm_quit.key = ui::Key::Enter;
+    clean.key(confirm_quit);
+    check(clean.quit(), "退出确认菜单选择确认后才真正退出程序");
+  }
 }
 
 void test_python_jedi_workspace_completion(const fs::path& root) {
@@ -16142,6 +16196,90 @@ int main(int argc, char** argv) {
     ws.mouse_down(24, 30 + 8 + 1 * 46 + 20, false);
     ws.right_click(120, 200);
     check(last_cur == 0, "在侧栏上方右键/悬停保持合法光标状态且不穿透至资源管理器");
+  }
+
+  // DiffView 正文 I-beam 光标、Ctrl+悬停下划线手型与 Ctrl+点击跳转定义
+  {
+    const fs::path proj = temp.path / "diff-nav";
+    fs::create_directories(proj);
+    const fs::path old_file = proj / "old.cpp";
+    const fs::path new_file = proj / "new.cpp";
+    const fs::path target_file = proj / "target.cpp";
+    write_file(old_file, "void caller() {\n  old_call();\n}\n");
+    write_file(new_file, "void caller() {\n  helper_fn();\n}\n");
+    std::string target_src;
+    for (int i = 0; i < 80; ++i) {
+      if (i == 40)
+        target_src += "void helper_fn() {\n";
+      else if (i == 41)
+        target_src += "  int x = 1;\n";
+      else if (i == 42)
+        target_src += "}\n";
+      else
+        target_src += "int line_" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+    }
+    write_file(target_file, target_src);
+    ui::Workspace ws(ui::resolve_theme("Quanta Light"));
+    int last_cur = 0;
+    ws.on_cursor = [&](int c) { last_cur = c; };
+    core::LspClient cpp_lsp;
+    auto transport = std::make_unique<ScriptedTransport>();
+    ScriptedTransport* tr = transport.get();
+    cpp_lsp.attach(std::move(transport));
+    ws.set_lsp_servers(&cpp_lsp, nullptr);
+    ws.resize(1200, 800);
+    ws.set_metrics(8, 16, 20, 15);
+    ws.open_folder(proj.string());
+    ws.open_path(new_file.string());
+    ws.lsp_tick();
+    auto push_msg = [&](const std::string& body) {
+      tr->incoming += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    };
+    push_msg("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}");
+    cpp_lsp.pump();
+    ws.lsp_tick();
+    ws.compare_files(old_file.string(), new_file.string());
+    ws.lsp_tick();
+    PositionPainter p_diff;
+    ws.draw(p_diff);
+    double tx = -1;
+    double ty = -1;
+    for (const auto& e : p_diff.entries) {
+      if (e.text == "helper_fn") {
+        tx = e.x;
+        ty = e.baseline;
+        break;
+      }
+    }
+    check(tx > 0, "DiffView 对比正常绘制出可悬停的符号文本");
+    ws.mouse_move(tx - 6, ty - 7);
+    check(last_cur == 3, "DiffView 正文悬停显示 I-beam 文本光标 3");
+    ws.mouse_move(tx + 5, ty - 7);
+    check(last_cur == 3, "DiffView 鼠标瞄准函数符号自动出现下划线但仍保持 I-beam 光标 3");
+    ws.set_nav_mod(true);
+    ws.mouse_move(tx + 5, ty - 7);
+    check(last_cur == 4, "DiffView 中按住 Ctrl 悬停函数符号切手型光标 4");
+    tr->outgoing.clear();
+    ws.mouse_down(tx + 5, ty - 7, false, false, true, false);
+    check(tr->outgoing.find("textDocument/definition") != std::string::npos,
+          "DiffView 中 Ctrl+点击函数符号发送转到定义请求");
+    const size_t id_pos = tr->outgoing.rfind("\"id\":");
+    if (id_pos != std::string::npos) {
+      const int id = std::atoi(tr->outgoing.c_str() + id_pos + 5);
+      const std::string target_uri = core::path_to_uri(target_file.string());
+      push_msg("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) +
+               ",\"result\":[{\"uri\":\"" + target_uri +
+               "\",\"range\":{\"start\":{\"line\":40,\"character\":5},"
+               "\"end\":{\"line\":40,\"character\":14}}}]}");
+      cpp_lsp.pump();
+      ws.lsp_tick();
+    }
+    check(ws.title().find("target.cpp") != std::string::npos,
+          "DiffView Ctrl+点击函数符号跳转到定义所在文件");
+    const double jump_scroll = ws.active_scroll_pos();
+    check(jump_scroll > 15.0 && jump_scroll < 40.0,
+          "DiffView 跳转到定义后目标行位于视口垂直居中位置");
+    ws.set_nav_mod(false);
   }
 
   // 远端 SSH 模式：滚动侧边栏 10 帧期间，draw() 不得对任何远端路径发 stat RPC（避免卡死）。

@@ -147,8 +147,13 @@ void Workspace::open_git_log() {
                        err_null);
     const core::Lang lang = core::lang_of(f.path);
     const std::string name = ws_filename(f.path);
+    const std::string old_full =
+        f.status == 'A' ? std::string()
+                        : ws_join(root, f.old_path.empty() ? f.path : f.old_path);
+    const std::string new_full = f.status == 'D' ? std::string() : ws_join(root, f.path);
     open_diff_tab("commit:" + c.hash + ":" + f.path,
-                  c.short_hash + "  " + name + "  (提交对比)", before, after, lang, lang);
+                  c.short_hash + "  " + name + "  (提交对比)", before, after, lang, lang, old_full,
+                  new_full);
   };
   act.on_commit_context = [this](double x, double y, const core::GitCommit& c) {
     git_commit_menu(x, y, c);
@@ -349,7 +354,7 @@ void Workspace::git_commit_ext(const std::string& msg, bool amend, bool push) {
     const std::string k = tc ? tc->key() : std::string();
     if (k.rfind("working:", 0) == 0 || k.rfind("staged:", 0) == 0) stale_diffs.push_back(i);
   }
-  if (!stale_diffs.empty()) close_tabs(std::move(stale_diffs));
+  if (!stale_diffs.empty()) do_close_tabs(std::move(stale_diffs));
   scm_refresh();
   refresh_git_marks();
   if (std::any_of(tabs_.begin(), tabs_.end(), [](const Tab& t) { return t.is_git_log(); }))
@@ -403,7 +408,7 @@ void Workspace::open_working_diff(const std::string& path, bool staged, bool unt
   const std::string key = std::string(staged ? "staged:" : "working:") + rel;
   const std::string title =
       name + (staged ? "  (HEAD ↔ 暂存区)" : "  (暂存区 ↔ 工作区)");
-  open_diff_tab(key, title, old_text, new_text, lang, lang);
+  open_diff_tab(key, title, old_text, new_text, lang, lang, full, full);
   Tab* t = active();
   if (!t || !t->diff()) return;
 
@@ -483,7 +488,7 @@ void Workspace::apply_git_hunk(const std::string& rel_path, bool staged, int hun
     const auto& tc = tabs_[static_cast<size_t>(i)].content;
     if (tc && tc->key() == other_key) other_stale.push_back(i);
   }
-  if (!other_stale.empty()) close_tabs(std::move(other_stale));
+  if (!other_stale.empty()) do_close_tabs(std::move(other_stale));
   if (working_diff_has_changes(rel_path, staged)) {
     open_working_diff(rel_path, staged, false, false);
   } else {
@@ -505,7 +510,7 @@ void Workspace::close_working_diffs_for(const std::string& rel_path) {
     const std::string k = tc ? tc->key() : std::string();
     if (k == "working:" + rel || k == "staged:" + rel) stale.push_back(i);
   }
-  if (!stale.empty()) close_tabs(std::move(stale));
+  if (!stale.empty()) do_close_tabs(std::move(stale));
 }
 
 bool Workspace::working_diff_has_changes(const std::string& rel_path, bool staged) {

@@ -1722,7 +1722,7 @@ int Workspace::find_diff_tab(const std::string& key) const {
 
 void Workspace::open_diff_tab(std::string key, std::string title, const std::string& old_text,
                               const std::string& new_text, core::Lang lang_a, core::Lang lang_b,
-                              bool reuse_key) {
+                              std::string old_path, std::string new_path, bool reuse_key) {
   int idx = reuse_key ? find_diff_tab(key) : -1;
   if (idx >= 0) {
     if (split_on() && split_tab_ == idx) {
@@ -1734,12 +1734,20 @@ void Workspace::open_diff_tab(std::string key, std::string title, const std::str
   } else {
     add_tab(core::Document{}, false);
     idx = static_cast<int>(tabs_.size()) - 1;
-    tabs_[static_cast<size_t>(idx)].content = make_diff_tab_content(std::move(key));
+    tabs_[static_cast<size_t>(idx)].content = make_diff_tab_content(key);
     if (split_on() && focus_right_) {
       split_tab_ = idx;
     }
   }
   DiffView* dv = tabs_[static_cast<size_t>(idx)].diff();
+  dv->set_close_request([this, key] {
+    const int i = find_diff_tab(key);
+    if (i >= 0) close_tabs({i});
+  });
+  dv->set_nav_paths(std::move(old_path), std::move(new_path));
+  dv->set_on_goto_definition([this, key](const DiffView::NavTarget& target) {
+    goto_diff_definition(key, target);
+  });
   dv->set_metrics(adv_, adv_wide_, lh_, asc_);
   dv->set_word_wrap(settings_.wrap());
   dv->open(std::move(title), old_text, new_text, lang_a, lang_b);
@@ -2220,12 +2228,24 @@ void Workspace::close_active() {
 void Workspace::close_tabs(std::vector<int> idxs) {
   if (idxs.empty()) return;
   std::vector<int> dirty;
+  bool has_visible_diff = false;
   for (const int i : idxs)
     if (i >= 0 && i < static_cast<int>(tabs_.size()) &&
-        tabs_[static_cast<size_t>(i)].doc->dirty())
+        tabs_[static_cast<size_t>(i)].doc->dirty()) {
       dirty.push_back(i);
-  if (dirty.empty()) {
+    } else if (i >= 0 && i < static_cast<int>(tabs_.size())) {
+      const Tab& t = tabs_[static_cast<size_t>(i)];
+      const DiffView* dv = t.content ? t.content->as_diff() : nullptr;
+      if (dv && dv->visible()) has_visible_diff = true;
+    }
+  if (dirty.empty() && !has_visible_diff) {
     do_close_tabs(std::move(idxs));
+    return;
+  }
+  if (dirty.empty()) {
+    prompt_.open_confirm("关闭对比标签", "确定要关闭这个对比标签吗？",
+                         {{"取消", {}, false},
+                          {"关闭对比", [this, idxs] { do_close_tabs(idxs); }, true}});
     return;
   }
   const std::string name = tabs_[static_cast<size_t>(dirty[0])].doc->name();
@@ -2995,35 +3015,45 @@ std::string Workspace::title() const {
 
 void Workspace::request_quit() {
   save_settings();
-  if (!dirty()) {
-    quit_ = true;
-    return;
-  }
   int unsaved = 0;
   for (const Tab& t : tabs_)
     if (t.doc->dirty()) ++unsaved;
+  if (unsaved == 0) {
+    prompt_.open_confirm("退出 Quanta", "确定要退出 Quanta 吗？",
+                         {{"取消", {}, false},
+                          {"退出",
+                           [this] {
+                             save_settings();
+                             quit_ = true;
+                           },
+                           true}});
+    return;
+  }
   const std::string what = "有 " + std::to_string(unsaved) + " 个文件未保存";
-  ctx_.open(editor_x_ + 40, menu_h() + 30,
-            {{what + "：全部保存并退出",
-              [this] {
-                save_all();
-                // 只读文件、磁盘失败和未命名标签都可能仍然脏，不能把“保存并退出”当强制退出。
-                if (dirty()) {
-                  notify("仍有文件未保存，已取消退出；请先另存或处理保存错误");
-                  return;
-                }
-                save_settings();
-                quit_ = true;
-              }},
-             {"不保存，直接退出",
-              [this] {
-                // 用户明确丢弃修改：先写一份空 recovery，下次启动不能把它们复活。
-                suppress_recovery_ = true;
-                save_settings();
-                suppress_recovery_ = false;
-                quit_ = true;
-              }},
-             {"取消", [] {}}});
+  prompt_.open_confirm(
+      "退出 Quanta", what + "，是否保存后退出？",
+      {{"取消", {}, false},
+       {"不保存，直接退出",
+        [this] {
+          // 用户明确丢弃修改：先写一份空 recovery，下次启动不能把它们复活。
+          suppress_recovery_ = true;
+          save_settings();
+          suppress_recovery_ = false;
+          quit_ = true;
+        },
+        false},
+       {"全部保存并退出",
+        [this] {
+          save_all();
+          // 只读文件、磁盘失败和未命名标签都可能仍然脏，不能把“保存并退出”当强制退出。
+          if (dirty()) {
+            notify("仍有文件未保存，已取消退出；请先另存或处理保存错误");
+            return;
+          }
+          save_settings();
+          quit_ = true;
+        },
+        true}});
 }
 
 

@@ -63,10 +63,18 @@ class Clipboard;
 /// 单行输入浮层：新建文件/文件夹、重命名共用。
 class Prompt {
  public:
+  struct Choice {
+    std::string label;
+    std::function<void()> run;
+    bool primary = false;
+  };
   void open(std::string title, std::string value, std::function<void(const std::string&)> submit);
   /// 远端 SSH passphrase / 主机确认专用浮层：支持掩码显示、空输入回车以及 Esc/点外部取消回调。
   void open_auth(std::string title, bool masked, std::function<void(const std::string&)> submit,
                  std::function<void()> cancel = {});
+  /// 居中确认弹窗：消息 + 取消/确认按钮（可带多个操作，primary 为回车默认项）。
+  void open_confirm(std::string title, std::string message, std::vector<Choice> choices,
+                    int cancel_index = 0);
   void close();
   bool active() const { return active_; }
   void set_metrics(double advance, double advance_wide, double line_height, double ascent);
@@ -88,6 +96,9 @@ class Prompt {
   Rect input_box() const;
   Rect ok_btn_box() const;
   Rect cancel_btn_box() const;
+  std::vector<Rect> confirm_button_boxes() const;
+  std::vector<std::string> confirm_lines() const;
+  void run_choice(int index);
   std::string display_text(size_t max_bytes = std::string::npos) const;
   std::string auth_headline() const;
   void submit_and_close();
@@ -106,6 +117,11 @@ class Prompt {
   Clipboard* clipboard_ = nullptr;
   bool active_ = false;
   bool auth_mode_ = false;
+  bool confirm_mode_ = false;
+  std::string message_;
+  std::vector<Choice> choices_;
+  int hot_choice_ = 0;
+  int cancel_choice_ = 0;
   bool masked_ = false;
   bool allow_empty_ = false;
   bool dragging_ = false;

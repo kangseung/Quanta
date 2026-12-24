@@ -1202,6 +1202,37 @@ void Workspace::goto_definition() {
   request_navigation(0, false);
 }
 
+void Workspace::goto_diff_definition(const std::string& diff_key,
+                                     const DiffView::NavTarget& target) {
+  const int idx = find_diff_tab(diff_key);
+  if (idx < 0) return;
+  DiffView* dv = tabs_[static_cast<size_t>(idx)].diff();
+  if (!dv) return;
+  const std::string& raw_path = dv->source_path(target.new_side);
+  if (raw_path.empty()) return;
+  const std::string path = ws_abs(raw_path);
+  core::LspClient* c = lsp_for(path);
+  if (!c || !c->running()) return;
+  c->did_change(path, dv->raw_text(target.new_side));
+  lsp_synced_path_ = path;
+  const std::string_view raw = dv->raw_line(target.new_side, target.line);
+  core::LspPosition pos;
+  pos.line = target.line;
+  pos.character =
+      byte_to_utf16(std::string(raw), std::min(target.raw_col, raw.size()));
+  def_pending_ = true;
+  def_kind_ = 0;
+  peek_pending_ = false;
+  def_from_click_ = true;
+  def_click_path_ = path;
+  def_click_row_ = target.line;
+  def_click_col_ = pos.character;
+  def_click_symbol_ = target.word;
+  def_sent_ms_ = now_ms();
+  def_request_ = c->definition(path, pos);
+  lsp_dirty_ = true;
+}
+
 void Workspace::goto_declaration() { request_navigation(1, false); }
 
 void Workspace::goto_type_definition() { request_navigation(2, false); }
@@ -1816,7 +1847,7 @@ void Workspace::goto_location(const core::LspLocation& loc) {
   const size_t lb = t->doc->line_begin(row);
   const std::string line = t->doc->text().substr(lb, t->doc->line_end(row) - lb);
   const int character = std::max(0, loc.range.start.character);
-  t->view->goto_position(row, utf16_to_byte(line, character));
+  t->view->goto_position_centered(row, utf16_to_byte(line, character));
   lsp_dirty_ = true;
 }
 
@@ -2524,11 +2555,34 @@ bool Workspace::lsp_tick() {
     recovery_ms_ = 0;
   }
   Tab* t = active();
-  if (!t || t->doc->path().empty()) {
+  if (!t) {
     close_lsp_document();
     return repaint;
   }
-  const std::string path = ws_abs(t->doc->path());
+  std::string path;
+  const std::string* lsp_text_ptr = nullptr;
+  unsigned version = 0;
+  bool diff_active = false;
+  if (t->is_diff() && t->diff()) {
+    DiffView* dv = t->diff();
+    const bool use_new = !dv->source_path(true).empty();
+    const bool use_old = !use_new && !dv->source_path(false).empty();
+    if (use_new || use_old) {
+      path = ws_abs(use_new ? dv->source_path(true) : dv->source_path(false));
+      lsp_text_ptr = &dv->raw_text(use_new);
+      version = static_cast<unsigned>((dv->open_serial() * 2u + (use_new ? 1u : 0u)) & 0xffffffffu);
+      diff_active = true;
+    }
+  } else if (!t->doc->path().empty()) {
+    path = ws_abs(t->doc->path());
+    lsp_text_ptr = &t->doc->text();
+    version = t->doc->version();
+  }
+  if (!lsp_text_ptr) {
+    close_lsp_document();
+    return repaint;
+  }
+  const std::string& lsp_text = *lsp_text_ptr;
   core::LspClient* c = lsp_for(path);
   if (!c) {
     close_lsp_document();
@@ -2617,16 +2671,15 @@ bool Workspace::lsp_tick() {
     state.started = true;
     state.command = cmd;
     state.notified = false;
-    lsp_observed_version_ = t->doc->version();
+    lsp_observed_version_ = version;
     lsp_change_ms_ = now;
     return true;
   }
 
-  const unsigned version = t->doc->version();
   if (lsp_synced_path_ != path) {
     // 切文件：先关闭旧文档，再全量同步新文档。
     close_lsp_document();
-    c->did_open(path, t->doc->text());
+    c->did_open(path, lsp_text);
     lsp_synced_path_ = path;
     lsp_synced_version_ = version;
     lsp_observed_version_ = version;
@@ -2641,7 +2694,7 @@ bool Workspace::lsp_tick() {
   }
 
   // 悬停提示：鼠标在顶层编辑区真实代码字符上方静置 600ms 时才请求服务器
-  if (hover_text_.empty() && hover_pending_ < 0 && hover_move_ms_ > 0 &&
+  if (!diff_active && hover_text_.empty() && hover_pending_ < 0 && hover_move_ms_ > 0 &&
       now_ms() - hover_move_ms_ > 600 && now_ms() - lsp_change_ms_ > 1500 &&
       hit_layer_at(last_x_, last_y_) == UiLayer::EditorPane &&
       last_x_ >= editor_x_ && last_y_ >= editor_top_ &&
@@ -2666,7 +2719,7 @@ bool Workspace::lsp_tick() {
     return repaint;
   }
   if (version != lsp_synced_version_ && now_ms() - lsp_change_ms_ >= 180.0) {
-    c->did_change(path, t->doc->text());
+    c->did_change(path, lsp_text);
     lsp_synced_version_ = version;
   }
   return repaint;

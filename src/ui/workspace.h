@@ -572,7 +572,7 @@ class Workspace {
   /// 注入合成器 VSync 帧间隔（ms）供滚动阻尼插值使用。
   void set_anim_dt_ms(double dt_ms);
   bool quit() const { return quit_; }
-  /// 请求退出：有未保存改动时先弹确认菜单，确认后才置 quit_。
+  /// 请求退出：无论是否有未保存改动都先弹确认菜单，确认后才置 quit_。
   void request_quit();
 
  private:
@@ -663,6 +663,7 @@ class Workspace {
   int find_diff_tab(const std::string& key) const;
   void open_diff_tab(std::string key, std::string title, const std::string& old_text,
                      const std::string& new_text, core::Lang lang_a, core::Lang lang_b,
+                     std::string old_path = {}, std::string new_path = {},
                      bool reuse_key = true);
   Tab* pane_tab_at(double x, double y, int* index_out = nullptr);
   Rect tab_pane_rect(const Tab& t) const;
@@ -1023,6 +1024,7 @@ class Workspace {
   void close_completion();
   void draw_completion(Painter& p);
   void goto_definition();
+  void goto_diff_definition(const std::string& diff_key, const DiffView::NavTarget& target);
   void goto_declaration();
   void goto_type_definition();
   void goto_implementation();

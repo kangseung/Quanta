@@ -205,7 +205,18 @@ void Workspace::copy_selection(bool cut) {
     return;
   }
   Tab* t = active();
-  if (!t || t->is_virtual()) return;
+  if (!t) return;
+  if (!cut) {
+    if (DiffView* dv = t->diff(); dv && dv->has_selection()) {
+      const std::string sel = dv->selection_text();
+      if (!sel.empty() && clipboard_) {
+        clipboard_->set(sel);
+        notify("已复制对比选区");
+      }
+      return;
+    }
+  }
+  if (t->is_virtual()) return;
   std::string sel = t->view->all_selection_text();
   if (sel.empty()) {
     // 没有选区时按 VS Code 的规矩操作整行：连换行一起复制/剪切
@@ -2231,7 +2242,10 @@ void Workspace::set_nav_mod(bool down) {
     update_nav_hover(last_x_, last_y_);
     sync_cursor();
   } else if (!nav_mod_) {
-    for (Tab& t : tabs_) t.view->clear_nav_link();
+    for (Tab& t : tabs_) {
+      t.view->clear_nav_link();
+      if (DiffView* dv = t.diff()) dv->clear_nav_link();
+    }
   }
 }
 
@@ -2368,6 +2382,10 @@ int Workspace::resolve_cursor(double x, double y) const {
                            : nullptr;
       const double lx = x - (split_on() && !split_h_ && t != act ? split_x_ + 1 : editor_x_);
       const double ly = y - (split_on() && split_h_ && t != act ? split_y_ + 1 : editor_top_);
+      if (const DiffView* dv = t->diff()) {
+        if (dv->has_nav_link() && nav_mod_) return 4;
+        return dv->over_text(x, y) ? 3 : 0;
+      }
       if (!t->is_virtual() && !t->is_image()) {
         int git_row = -1;
         if (t->view->git_mark_at(lx, ly, git_row)) return 4;
@@ -2402,16 +2420,44 @@ void Workspace::sync_cursor() {
 
 void Workspace::update_nav_hover(double x, double y) {
   Tab* active_t = active();
-  if (!nav_mod_ || hit_layer_at(x, y) != UiLayer::EditorPane || !active_t ||
-      active_t->is_virtual() || active_t->is_image() || x < editor_x_ || x >= content_right_ ||
-      y < editor_top_ || y >= work_bottom() - bottom_h_) {
+  auto clear_all = [&] {
     for (Tab& tb : tabs_) {
       if (tb.view->has_nav_link()) tb.view->clear_nav_link();
+      if (DiffView* dv = tb.diff(); dv && dv->has_nav_link()) dv->clear_nav_link();
     }
+  };
+  if (hit_layer_at(x, y) != UiLayer::EditorPane || !active_t || active_t->is_image() ||
+      x < editor_x_ || x >= content_right_ || y < editor_top_ ||
+      y >= work_bottom() - bottom_h_) {
+    clear_all();
     return;
   }
   Tab* target = pane_tab_at(x, y);
-  if (!target || target->is_virtual() || target->is_image()) return;
+  if (!target || target->is_image()) {
+    clear_all();
+    return;
+  }
+  if (target->is_diff()) {
+    DiffView* target_diff = target->diff();
+    for (Tab& tb : tabs_) {
+      if (&tb == target) {
+        if (target_diff && target_diff->visible()) target_diff->update_nav_hover(x, y);
+        continue;
+      }
+      if (tb.view->has_nav_link()) tb.view->clear_nav_link();
+      if (DiffView* dv = tb.diff(); dv && dv->has_nav_link()) dv->clear_nav_link();
+    }
+    return;
+  }
+  // 对比视图里鼠标瞄准符号就自动带下划线；普通编辑器仍沿用 Ctrl/Cmd 悬停。
+  if (!nav_mod_) {
+    clear_all();
+    return;
+  }
+  if (target->is_virtual()) {
+    clear_all();
+    return;
+  }
   const double ox = split_on() && !split_h_ && target != active_t ? split_x_ + 1 : editor_x_;
   const double oy = split_on() && split_h_ && target != active_t ? split_y_ + 1 : editor_top_;
   const double lx = x - ox;
@@ -2430,6 +2476,7 @@ void Workspace::update_nav_hover(double x, double y) {
     } else if (tb.view->has_nav_link()) {
       tb.view->clear_nav_link();
     }
+    if (DiffView* dv = tb.diff(); dv && dv->has_nav_link()) dv->clear_nav_link();
   }
 }
 

@@ -920,12 +920,8 @@ int main(int argc, char** argv) {
             const Atom mt = ev.xclient.message_type;
             if (mt == app.wm_protocols &&
                 static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_delete) {
-              if (app.ws->dirty()) {
-                app.ws->request_quit();  // 弹确认菜单，用户在菜单里决定是否退出
-                client_dirty = true;
-              } else {
-                running = false;
-              }
+              app.ws->request_quit();  // 无论是否有未保存改动，都由 Workspace 弹确认菜单
+              client_dirty = true;
             } else if (mt == app.wm_protocols &&
                        static_cast<Atom>(ev.xclient.data.l[0]) == app.wm_sync_request) {
               // 记下窗口管理器要的帧号，这一帧画完再回给它
@@ -1015,10 +1011,7 @@ int main(int argc, char** argv) {
     }
     if (app.modal_quit) {
       app.modal_quit = false;
-      if (app.ws->dirty())
-        app.ws->request_quit();
-      else
-        running = false;
+      app.ws->request_quit();
       dirty = true;
       interactive_dirty = true;
     }

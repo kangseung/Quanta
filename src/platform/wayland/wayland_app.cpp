@@ -1113,12 +1113,10 @@ void toplevel_configure(void* data, xdg_toplevel*, int32_t w, int32_t h, wl_arra
 
 void toplevel_close(void* data, xdg_toplevel*) {
   auto* app = static_cast<WlApp*>(data);
-  if (app->ws && app->ws->dirty()) {
-    app->ws->request_quit();
+  // 关窗口统一交给 Workspace 弹确认菜单，不能在没有未保存改动时直接退出。
+  if (app->ws) {
     app->dirty = true;
     app->interactive_dirty = true;
-  } else {
-    app->running = false;
   }
   app->modal_quit = true;
 }
@@ -1406,13 +1404,9 @@ int run_wayland_app(int argc, char** argv) {
     }
     if (app.modal_quit) {
       app.modal_quit = false;
-      if (app.ws->dirty()) {
-        app.ws->request_quit();
-        app.dirty = true;
-        app.interactive_dirty = true;
-      } else {
-        break;
-      }
+      app.ws->request_quit();
+      app.dirty = true;
+      app.interactive_dirty = true;
     }
 
     const auto now = std::chrono::steady_clock::now();

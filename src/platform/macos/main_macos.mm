@@ -358,13 +358,10 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 @implementation QuantaWindowDelegate
 - (BOOL)windowShouldClose:(NSWindow*)sender {
   if (!g_app || !g_app->ws) return YES;
-  if (g_app->ws->dirty()) {
-    g_app->ws->request_quit();
-    g_app->dirty = true;
-    render_frame(*g_app);
-    return NO;
-  }
-  return YES;
+  g_app->ws->request_quit();
+  g_app->dirty = true;
+  render_frame(*g_app);
+  return NO;
 }
 
 - (void)windowWillClose:(NSNotification*)notification {
@@ -372,13 +369,11 @@ static bool dispatch_key_to_workspace(MacApp& app, NSEvent* event, bool allow_im
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
-  if (g_app && g_app->ws && g_app->ws->dirty()) {
+  if (g_app && g_app->ws) {
     g_app->ws->request_quit();
     g_app->dirty = true;
     render_frame(*g_app);
-    return NSTerminateCancel;
   }
-  stop_app_loop();
   return NSTerminateCancel;
 }
 

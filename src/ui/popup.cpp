@@ -265,6 +265,7 @@ void Prompt::open(std::string title, std::string value, std::function<void(const
   cancel_ = nullptr;
   active_ = true;
   auth_mode_ = false;
+  confirm_mode_ = false;
   masked_ = false;
   allow_empty_ = false;
   dragging_ = false;
@@ -283,6 +284,7 @@ void Prompt::open_auth(std::string title, bool masked,
   cancel_ = std::move(cancel);
   active_ = true;
   auth_mode_ = true;
+  confirm_mode_ = false;
   masked_ = masked;
   allow_empty_ = true;
   dragging_ = false;
@@ -292,10 +294,39 @@ void Prompt::open_auth(std::string title, bool masked,
   scroll_x_ = 0;
 }
 
+void Prompt::open_confirm(std::string title, std::string message, std::vector<Choice> choices,
+                          int cancel_index) {
+  title_ = std::move(title);
+  message_ = std::move(message);
+  choices_ = std::move(choices);
+  value_.clear();
+  submit_ = nullptr;
+  cancel_ = nullptr;
+  active_ = true;
+  auth_mode_ = false;
+  confirm_mode_ = true;
+  masked_ = false;
+  allow_empty_ = false;
+  dragging_ = false;
+  hot_btn_ = 0;
+  cursor_ = 0;
+  anchor_ = 0;
+  scroll_x_ = 0;
+  cancel_choice_ = std::clamp(cancel_index, 0, std::max(0, static_cast<int>(choices_.size()) - 1));
+  hot_choice_ = cancel_choice_;
+  for (size_t i = 0; i < choices_.size(); ++i)
+    if (choices_[i].primary) hot_choice_ = static_cast<int>(i);
+}
+
 void Prompt::close() {
   active_ = false;
   auth_mode_ = false;
+  confirm_mode_ = false;
   title_.clear();
+  message_.clear();
+  choices_.clear();
+  hot_choice_ = 0;
+  cancel_choice_ = 0;
   value_.clear();
   submit_ = nullptr;
   cancel_ = nullptr;
@@ -306,6 +337,13 @@ void Prompt::close() {
   cursor_ = 0;
   anchor_ = 0;
   scroll_x_ = 0;
+}
+
+void Prompt::run_choice(int index) {
+  if (index < 0 || index >= static_cast<int>(choices_.size())) return;
+  std::vector<Choice> choices = std::move(choices_);
+  close();
+  if (choices[static_cast<size_t>(index)].run) choices[static_cast<size_t>(index)].run();
 }
 
 void Prompt::submit_and_close() {
@@ -367,6 +405,18 @@ void Prompt::set_metrics(double advance, double advance_wide, double line_height
 }
 
 Rect Prompt::box() const {
+  if (confirm_mode_) {
+    const double w = std::min(480.0, std::max(300.0, area_.w - 80.0));
+    const double pad = 20.0;
+    const double title_h = lh_ + 12.0;
+    const auto lines = confirm_lines();
+    const double msg_h = std::max<size_t>(1, lines.size()) * (lh_ + 4.0);
+    const double btn_h = std::max(30.0, lh_ + 10.0);
+    const double total_h = pad + title_h + msg_h + 16.0 + btn_h + pad;
+    const double x = area_.x + (area_.w - w) / 2.0;
+    const double y = area_.y + std::max(48.0, (area_.h - total_h) / 2.0);
+    return {x, y, w, total_h};
+  }
   if (auth_mode_) {
     const double w = std::min(500.0, std::max(300.0, area_.w - 80.0));
     const double pad = 20.0;
@@ -389,6 +439,7 @@ Rect Prompt::box() const {
 }
 
 Rect Prompt::input_box() const {
+  if (confirm_mode_) return {};
   const Rect b = box();
   if (auth_mode_) {
     const double pad = 20.0;
@@ -418,6 +469,48 @@ Rect Prompt::cancel_btn_box() const {
   return {ok.x - 10.0 - ok.w, ok.y, ok.w, ok.h};
 }
 
+std::vector<std::string> Prompt::confirm_lines() const {
+  const double w = std::min(480.0, std::max(300.0, area_.w - 80.0));
+  const double max_w = std::max(80.0, w - 40.0);
+  std::vector<std::string> out;
+  std::string cur;
+  auto flush = [&] {
+    out.push_back(cur);
+    cur.clear();
+  };
+  for (size_t pos = 0; pos < message_.size();) {
+    if (message_[pos] == '\n') {
+      flush();
+      ++pos;
+      continue;
+    }
+    const size_t next = core::next_codepoint(message_, pos);
+    const std::string token = message_.substr(pos, next - pos);
+    if (!cur.empty() && run_width(cur + token, adv_, adv_wide_) > max_w) flush();
+    cur += token;
+    pos = next;
+  }
+  if (!cur.empty() || out.empty()) out.push_back(cur);
+  return out;
+}
+
+std::vector<Rect> Prompt::confirm_button_boxes() const {
+  std::vector<Rect> boxes(choices_.size());
+  const Rect b = box();
+  const double pad = 20.0;
+  const double btn_h = std::max(30.0, lh_ + 10.0);
+  const double y = b.bottom() - pad - btn_h;
+  double x = b.right() - pad;
+  for (size_t i = choices_.size(); i-- > 0;) {
+    const double bw =
+        std::max(88.0, run_width(choices_[i].label, adv_, adv_wide_) + 28.0);
+    x -= bw;
+    boxes[i] = Rect{x, y, bw, btn_h};
+    x -= 10.0;
+  }
+  return boxes;
+}
+
 bool Prompt::hit(double x, double y) const {
   if (!active_) return false;
   const Rect b = box();
@@ -426,6 +519,7 @@ bool Prompt::hit(double x, double y) const {
 
 bool Prompt::hit_input(double x, double y) const {
   if (!active_) return false;
+  if (confirm_mode_) return false;
   return inside_box(input_box(), x, y);
 }
 
@@ -447,6 +541,16 @@ size_t Prompt::offset_at(double x) const {
 
 void Prompt::mouse_down(double x, double y, bool shift) {
   if (!active_) return;
+  if (confirm_mode_) {
+    const auto boxes = confirm_button_boxes();
+    for (size_t i = 0; i < boxes.size(); ++i) {
+      if (inside_box(boxes[i], x, y)) {
+        run_choice(static_cast<int>(i));
+        return;
+      }
+    }
+    return;
+  }
   if (auth_mode_) {
     if (inside_box(ok_btn_box(), x, y)) {
       submit_and_close();
@@ -475,6 +579,16 @@ void Prompt::mouse_down(double x, double y, bool shift) {
 
 void Prompt::mouse_move(double x, double y) {
   if (!active_) return;
+  if (confirm_mode_) {
+    const auto boxes = confirm_button_boxes();
+    for (size_t i = 0; i < boxes.size(); ++i) {
+      if (inside_box(boxes[i], x, y)) {
+        hot_choice_ = static_cast<int>(i);
+        break;
+      }
+    }
+    return;
+  }
   if (auth_mode_) {
     if (inside_box(ok_btn_box(), x, y)) hot_btn_ = 1;
     else if (inside_box(cancel_btn_box(), x, y)) hot_btn_ = 2;
@@ -486,7 +600,7 @@ void Prompt::mouse_move(double x, double y) {
 void Prompt::mouse_up() { dragging_ = false; }
 
 bool Prompt::caret_view_rect(double& x, double& y, double& h) const {
-  if (!active_) return false;
+  if (!active_ || confirm_mode_) return false;
   const Rect input = input_box();
   const double caret = run_width(display_text(cursor_), adv_, adv_wide_);
   const double view_w = std::max(1.0, input.w - 20);
@@ -535,6 +649,37 @@ void Prompt::draw(Painter& p, const Theme& t) {
   draw_soft_shadow(p, b, 10.0);
   p.fill_rounded(b, 10.0, t.elevated);
   p.frame_rounded(b, 10.0, t.border, 1.0);
+
+  if (confirm_mode_) {
+    UiFontScope ui_font(p);
+    const double pad = 20.0;
+    p.text(b.x + pad, b.y + pad + asc_, clip_ui_text(p, title_, b.w - pad * 2.0),
+           t.text_primary);
+    const auto lines = confirm_lines();
+    double y = b.y + pad + lh_ + 12.0;
+    for (const std::string& line : lines) {
+      p.text(b.x + pad, y + asc_, line, t.text_secondary);
+      y += lh_ + 4.0;
+    }
+    const auto boxes = confirm_button_boxes();
+    for (size_t i = 0; i < boxes.size() && i < choices_.size(); ++i) {
+      const Rect& r = boxes[i];
+      const bool hot = static_cast<int>(i) == hot_choice_;
+      if (choices_[i].primary) {
+        p.fill_rounded(r, 6.0, hot ? t.accent : t.accent.with_alpha(0.86));
+        p.text(r.x + (r.w - p.text_width(choices_[i].label)) / 2.0,
+               r.y + (r.h - lh_) / 2.0 + asc_, choices_[i].label, Color::hex(0xFFFFFF));
+      } else {
+        p.fill_rounded(r, 6.0, hot ? ui_hover(t) : t.panel);
+        p.frame_rounded(r, 6.0, t.border, 1.0);
+        p.text(r.x + (r.w - p.text_width(choices_[i].label)) / 2.0,
+               r.y + (r.h - lh_) / 2.0 + asc_, choices_[i].label,
+               hot ? t.text_primary : t.text_secondary);
+      }
+    }
+    p.restore();
+    return;
+  }
 
   if (auth_mode_) {
     UiFontScope ui_font(p);
@@ -629,11 +774,29 @@ void Prompt::draw(Painter& p, const Theme& t) {
 }
 
 void Prompt::text(std::string_view s) {
-  if (active_) replace_selection(s);
+  if (active_ && !confirm_mode_) replace_selection(s);
 }
 
 bool Prompt::key(const KeyEvent& ev) {
   if (!active_) return false;
+  if (confirm_mode_) {
+    if (ev.key == Key::Escape) {
+      run_choice(cancel_choice_);
+      return true;
+    }
+    if (ev.key == Key::Enter) {
+      run_choice(hot_choice_);
+      return true;
+    }
+    const int n = static_cast<int>(choices_.size());
+    if (n > 0 && (ev.key == Key::Left || ev.key == Key::Up ||
+                  ev.key == Key::Right || ev.key == Key::Down || ev.key == Key::Tab)) {
+      const int delta =
+          (ev.key == Key::Left || ev.key == Key::Up || (ev.key == Key::Tab && ev.shift)) ? -1 : 1;
+      hot_choice_ = (hot_choice_ + delta + n) % n;
+    }
+    return true;
+  }
   if (ev.key == Key::Escape) {
     cancel_and_close();
     return true;

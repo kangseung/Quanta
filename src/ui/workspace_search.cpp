@@ -1213,7 +1213,7 @@ void Workspace::compare_with_saved() {
   }
   const core::Lang lang = core::lang_of(path);
   open_diff_tab("disk:" + path, ws_filename(path) + "  (磁盘 ↔ 编辑区)", disk, t->doc->text(), lang,
-                lang);
+                lang, path, path);
 }
 
 
@@ -1223,7 +1223,7 @@ void Workspace::compare_files(const std::string& left, const std::string& right)
   ws_read_file(right, rdata);
   open_diff_tab("files:" + ws_abs(left) + "|" + ws_abs(right),
                 ws_filename(left) + " ↔ " + ws_filename(right), ldata, rdata, core::lang_of(left),
-                core::lang_of(right));
+                core::lang_of(right), ws_abs(left), ws_abs(right));
   lsp_dirty_ = true;
 }
 
@@ -1329,7 +1329,8 @@ void Workspace::show_commit_diff(const std::string& sha, const std::string& full
       git_run_("git -C " + dir + " show " + shell_quote(sha + ":./" + rel) + err_null);
   const std::string name = ws_filename(full);
   const core::Lang lang = core::lang_of(full);
-  open_diff_tab("timeline", sha + "  " + name + "  (提交对比)", before, after, lang, lang);
+  open_diff_tab("timeline", sha + "  " + name + "  (提交对比)", before, after, lang, lang, full,
+                full);
 }
 
 

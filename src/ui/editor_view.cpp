@@ -1715,6 +1715,20 @@ void EditorView::expand_selection(int dir) {
 void EditorView::goto_position(int row, size_t column) {
   set_cursor(row, column, false);
   ensure_visible();
+  scroll_x_ = 0.0;  // 跳转目标始终左对齐，水平滚动条回到最左端
+}
+
+void EditorView::goto_position_centered(int row, size_t column) {
+  goto_position(row, column);
+  rebuild_segs();
+  cancel_scroll_animation();
+  const int cur = visual_index(row_, cursor_offset());
+  const int max_scroll = std::max(0, visual_total() - rows_);
+  scroll_ = std::clamp(cur - rows_ / 2, 0, max_scroll);
+  scroll_pos_ = static_cast<double>(scroll_);
+  draw_scroll_ = scroll_pos_;
+  scroll_vel_ = 0.0;
+  scroll_x_ = 0.0;  // 跳转后横向回到左对齐，避免只露出目标列导致左侧代码被裁掉
 }
 
 void EditorView::goto_character(int row, size_t column) {
@@ -1725,6 +1739,7 @@ void EditorView::goto_character(int row, size_t column) {
     offset = std::min(core::next_codepoint(doc_.text(), offset), end);
   set_cursor(row, offset - doc_.line_begin(row), false);
   ensure_visible();
+  scroll_x_ = 0.0;
 }
 
 void EditorView::sync_to_document() {

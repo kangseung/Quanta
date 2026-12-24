@@ -125,8 +125,8 @@ class DiffTabContent final : public TabContent {
     view_.place(pane);
     view_.draw(p, t);
   }
-  bool mouse_down(int x, int y, bool, bool, bool) override {
-    view_.mouse_down(x, y);
+  bool mouse_down(int x, int y, bool, bool ctrl, bool) override {
+    view_.mouse_down(x, y, ctrl);
     return true;
   }
   void mouse_move(int x, int y) override { view_.mouse_move(x, y); }
