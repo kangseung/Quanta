@@ -2383,6 +2383,7 @@ int Workspace::resolve_cursor(double x, double y) const {
       const double lx = x - (split_on() && !split_h_ && t != act ? split_x_ + 1 : editor_x_);
       const double ly = y - (split_on() && split_h_ && t != act ? split_y_ + 1 : editor_top_);
       if (const DiffView* dv = t->diff()) {
+        if (dv->on_divider(x, y)) return 1;
         if (dv->has_nav_link() && nav_mod_) return 4;
         return dv->over_text(x, y) ? 3 : 0;
       }
@@ -2441,7 +2442,10 @@ void Workspace::update_nav_hover(double x, double y) {
     DiffView* target_diff = target->diff();
     for (Tab& tb : tabs_) {
       if (&tb == target) {
-        if (target_diff && target_diff->visible()) target_diff->update_nav_hover(x, y);
+        if (target_diff && target_diff->on_divider(x, y))
+          target_diff->clear_nav_link();
+        else if (target_diff && target_diff->visible())
+          target_diff->update_nav_hover(x, y);
         continue;
       }
       if (tb.view->has_nav_link()) tb.view->clear_nav_link();

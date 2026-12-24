@@ -3371,6 +3371,55 @@ void test_diff_view_clip_and_scroll() {
   }
 
   {
+    ui::DiffView split;
+    split.set_metrics(8, 16, 20, 14);
+    split.place({0, 0, 800, 400});
+    split.open("split.cpp", "left\n", "right\n", core::Lang::Plain);
+    DiffPainter b0;
+    split.draw(b0, theme);
+    double right_before = -1;
+    for (const auto& e : b0.entries)
+      if (e.text == "right") right_before = e.x;
+    check(split.on_divider(400, 100), "DiffView 中轴可命中拖拽区域");
+    split.mouse_down(400, 100);
+    split.mouse_move_changed(600, 100);
+    split.mouse_up();
+    DiffPainter b1;
+    split.draw(b1, theme);
+    double right_after = -1;
+    for (const auto& e : b1.entries)
+      if (e.text == "right") right_after = e.x;
+    check(right_before > 0 && right_after > right_before + 100 &&
+              split.on_divider(600, 100),
+          "DiffView 中轴支持横向拖拽调整左右栏宽度");
+  }
+
+  {
+    ui::DiffView hs;
+    hs.set_metrics(8, 16, 20, 14);
+    hs.place({0, 0, 800, 400});
+    hs.open("hscroll.cpp", "short\n", std::string(2000, 'a') + "\n", core::Lang::Plain);
+    DiffPainter h0;
+    hs.draw(h0, theme);
+    bool has_hbar = false;
+    for (const auto& r : h0.fills)
+      if (r.x > 0 && r.right() < 800 && r.y > 385 && r.h <= 6.5 && r.w > 100) has_hbar = true;
+    check(has_hbar, "DiffView 底部绘制横向滚动条");
+    double text_before = -1;
+    for (const auto& e : h0.entries)
+      if (!e.text.empty() && e.text[0] == 'a') text_before = e.x;
+    hs.mouse_down(700, 393);
+    hs.mouse_up();
+    DiffPainter h1;
+    hs.draw(h1, theme);
+    double text_after = -1;
+    for (const auto& e : h1.entries)
+      if (!e.text.empty() && e.text[0] == 'a') text_after = e.x;
+    check(text_before > 0 && text_after < text_before - 1000,
+          "DiffView 点击底部横向滚动条可横向滚动代码");
+  }
+
+  {
     ui::DiffView nav;
     nav.set_metrics(8, 16, 20, 14);
     nav.place({0, 0, 800, 300});

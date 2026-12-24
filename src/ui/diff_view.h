@@ -63,6 +63,8 @@ class DiffView {
   }
   void set_nav_paths(std::string old_path, std::string new_path);
   bool has_nav_link() const { return nav_row_ >= 0; }
+  /// 中轴（左右对比分隔线）命中：供 Workspace 切换横向拖拽光标。
+  bool on_divider(double x, double y) const;
   bool over_text(double x, double y) const;
   void update_nav_hover(double x, double y);
   void clear_nav_link();
@@ -144,6 +146,11 @@ class DiffView {
   double title_height() const;
   int rows_visible() const;
   void drag_scrollbar_to(double y);
+  void drag_hscroll_to(double x);
+  void drag_divider_to(double x);
+  double left_pane_width() const;
+  double divider_x() const;
+  void recompute_max_line_w();
   void clamp_scroll();
   void request_close();
   bool row_has_text(int row, SelSide side) const;
@@ -169,8 +176,15 @@ class DiffView {
   int first_diff_row_ = -1;
   ScrollModel vscroll_;
   bool scroll_drag_ = false;
+  bool hscroll_drag_ = false;
+  double hscroll_grab_ = 0.0;
+  bool split_drag_ = false;
+  double split_frac_ = 0.5;
   double scroll_x_ = 0;
   double max_scroll_x_ = 0;
+  double max_line_w_ = 0;
+  Rect hbar_track_;
+  Rect hbar_thumb_;
   int added_ = 0;
   int removed_ = 0;
   int max_line_ = 1;
