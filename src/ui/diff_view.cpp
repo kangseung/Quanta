@@ -12,9 +12,16 @@ namespace {
 
 constexpr double kTitleH = 28;
 constexpr double kCodePad = 10.0;
-constexpr double kDiffMapW = 14.0;
+constexpr double kDiffMapW = 20.0;
 constexpr double kDiffMapMargin = 2.0;
 constexpr double kHScrollH = 12.0;
+constexpr double kMapThumbMinH = 32.0;
+
+double scrollbar_thumb_h(double body_h, int vis, int count) {
+  if (body_h <= 0 || count <= 0) return 0.0;
+  return std::min(body_h, std::max(kMapThumbMinH,
+                                   body_h * static_cast<double>(vis) / static_cast<double>(count)));
+}
 
 bool inside(const Rect& r, double x, double y) {
   return x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
@@ -715,10 +722,14 @@ void DiffView::scroll(double rows, bool horizontal) {
 
 void DiffView::drag_scrollbar_to(double y) {
   if (!layout_.valid || layout_.body_h <= 0) return;
-  const double max_pos = ScrollModel::max_scroll(total_rows(), rows_visible());
+  const int count = total_rows();
+  const int vis = rows_visible();
+  if (count <= vis) return;
+  const double max_pos = ScrollModel::max_scroll(count, vis);
   if (max_pos <= 0) return;
-  const double frac =
-      std::clamp((y - layout_.top) / std::max(1.0, layout_.body_h), 0.0, 1.0);
+  const double thumb_h = scrollbar_thumb_h(layout_.body_h, vis, count);
+  const double travel = std::max(1.0, layout_.body_h - thumb_h);
+  const double frac = std::clamp((y - scroll_grab_ - layout_.top) / travel, 0.0, 1.0);
   vscroll_.pos = frac * max_pos;
   clamp_scroll();
   ++vscroll_.rev;
@@ -787,16 +798,30 @@ bool DiffView::mouse_down(double x, double y, bool ctrl) {
   // 右侧 diff code map：点色块跳到对应改动行，点/拖空白轨道按比例滚动。
   if (layout_.valid && x >= area_.right() - kDiffMapW - kDiffMapMargin &&
       y >= layout_.top && y <= layout_.top + layout_.body_h) {
-    for (const MapBlock& b : map_blocks_) {
-      if (inside(b.box, x, y)) {
-        vscroll_.pos = static_cast<double>(std::max(0, b.row - 2));
-        clamp_scroll();
-        ++vscroll_.rev;
-        return true;
-      }
-    }
+    const int count = total_rows();
+    const int vis = rows_visible();
+    const double thumb_h = scrollbar_thumb_h(layout_.body_h, vis, count);
+    const double thumb_y =
+        layout_.top + (layout_.body_h - thumb_h) * vscroll_.ratio(count, vis);
+    const bool on_thumb = count > vis && y >= thumb_y && y <= thumb_y + thumb_h;
     scroll_drag_ = true;
-    drag_scrollbar_to(y);
+    if (on_thumb) {
+      // 按住滑块本身时保留抓取点，拖动不跳变。
+      scroll_grab_ = y - thumb_y;
+    } else {
+      bool jumped = false;
+      for (const MapBlock& b : map_blocks_) {
+        if (inside(b.box, x, y)) {
+          vscroll_.pos = static_cast<double>(std::max(0, b.row - 2));
+          clamp_scroll();
+          ++vscroll_.rev;
+          jumped = true;
+          break;
+        }
+      }
+      scroll_grab_ = thumb_h * 0.5;
+      if (!jumped && count > vis) drag_scrollbar_to(y);
+    }
     return true;
   }
   if (ctrl) {
@@ -1285,11 +1310,10 @@ void DiffView::draw(Painter& p, const Theme& t) {
     p.fill_rounded(track, 3.0, t.text_tertiary.with_alpha(0.10));
     const bool scrollable = count > vis;
     if (scrollable) {
-      const double thumb_h = std::max(
-          8.0, body_h * static_cast<double>(vis) / static_cast<double>(count));
+      const double thumb_h = scrollbar_thumb_h(body_h, vis, count);
       const double thumb_y = top + (body_h - thumb_h) * vscroll_.ratio(count, vis);
       p.fill_rounded(Rect{map_x + 0.5, thumb_y, kDiffMapW - 1.0, thumb_h}, 3.0,
-                     t.accent.with_alpha(0.14));
+                     t.accent.with_alpha(0.18));
     }
     const auto kind_at = [&](int r) {
       return (wrap_ ? rows_[static_cast<size_t>(wrapped_[static_cast<size_t>(r)].row)]
@@ -1328,8 +1352,7 @@ void DiffView::draw(Painter& p, const Theme& t) {
       map_blocks_.push_back({Rect{bx, y, bw, h}, start});
     }
     if (scrollable) {
-      const double thumb_h = std::max(
-          8.0, body_h * static_cast<double>(vis) / static_cast<double>(count));
+      const double thumb_h = scrollbar_thumb_h(body_h, vis, count);
       const double thumb_y = top + (body_h - thumb_h) * vscroll_.ratio(count, vis);
       p.frame_rounded(Rect{map_x + 0.5, thumb_y, kDiffMapW - 1.0, thumb_h}, 3.0,
                       t.accent.with_alpha(0.85), 1.0);

@@ -176,6 +176,7 @@ class DiffView {
   int first_diff_row_ = -1;
   ScrollModel vscroll_;
   bool scroll_drag_ = false;
+  double scroll_grab_ = 0.0;
   bool hscroll_drag_ = false;
   double hscroll_grab_ = 0.0;
   bool split_drag_ = false;

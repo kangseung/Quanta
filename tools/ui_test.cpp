@@ -3355,7 +3355,7 @@ void test_diff_view_clip_and_scroll() {
     for (size_t i = 0; i < mp.fills.size(); ++i) {
       const ui::Color c = mp.fill_colors[i];
       const ui::Rect r = mp.fills[i];
-      if (r.x > 780 && r.w >= 5.0 && r.h >= 4.5 &&
+      if (r.x > 770 && r.w >= 5.0 && r.h >= 4.5 &&
           (c.r > c.g + 0.15 || c.g > c.r + 0.15)) {
         has_block = true;
         block = r;
