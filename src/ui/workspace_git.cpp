@@ -75,6 +75,11 @@ void Workspace::open_git_log() {
   act.on_push = [this] { git_push(); };
   act.on_branches = [this] { show_branch_picker(); };
   act.on_stashes = [this] { show_stash_manager(); };
+  act.on_compare_versions = [this] { show_git_compare_picker(0); };
+  act.on_open_compare_file = [this](const std::string& base_ref, const std::string& target_ref,
+                                    const core::GitCommitFile& f) {
+    open_git_compare_file(base_ref, target_ref, f);
+  };
   act.on_toggle_branch_filter = [this](const std::string&) {
     git_log_all_branches_ = !git_log_all_branches_;
     refresh_git_log();
@@ -778,6 +783,24 @@ void Workspace::git_commit_menu(double x, double y, const core::GitCommit& c) {
   const std::string root = root_dir_.empty() ? "." : root_dir_;
   const std::string qroot = shell_quote(root);
   std::vector<ContextMenu::Item> items;
+  const std::string commit_label = c.short_hash + " · " + sanitize_single_line(c.subject);
+  items.push_back({"设为对比基准 (" + c.short_hash + ")", [this, hash = c.hash, commit_label] {
+                     git_compare_base_ref_ = hash;
+                     git_compare_base_label_ = commit_label;
+                     notify("对比基准: " + commit_label);
+                   }});
+  if (!git_compare_base_ref_.empty()) {
+    std::string base_short = git_compare_base_label_;
+    const size_t dot = base_short.find(" · ");
+    if (dot != std::string::npos) base_short.resize(dot);
+    items.push_back({"与基准 " + base_short + " 对比", [this, hash = c.hash, commit_label] {
+                       git_compare_target_ref_ = hash;
+                       git_compare_target_label_ = commit_label;
+                       run_git_compare();
+                     }});
+  }
+  items.push_back({"选择基准/目标版本对比…", [this] { show_git_compare_picker(0); }});
+  items.push_back({"", nullptr, true});
   items.push_back({"切换到此提交 (Checkout)", [this, qroot, c] {
     const std::string out =
         git_run_("git -C " + qroot + " checkout " + shell_quote(c.hash) + " 2>&1");
@@ -847,6 +870,147 @@ void Workspace::git_commit_menu(double x, double y, const core::GitCommit& c) {
     notify("已复制 " + c.hash);
   }});
   ctx_.open(x, y, std::move(items));
+}
+
+void Workspace::show_git_compare_picker(int slot) {
+  if (!git_run_ || root_dir_.empty()) {
+    notify("这里没有 git 仓库");
+    return;
+  }
+  const std::string qroot = shell_quote(root_dir_);
+  const std::string err_null = devnull_err(is_remote());
+  auto choose = [this, slot](std::string ref, std::string label) {
+    if (slot == 0) {
+      git_compare_base_ref_ = std::move(ref);
+      git_compare_base_label_ = std::move(label);
+      show_git_compare_picker(1);
+    } else {
+      git_compare_target_ref_ = std::move(ref);
+      git_compare_target_label_ = std::move(label);
+      run_git_compare();
+    }
+  };
+  std::vector<Picker::Item> items;
+  std::string head = git_run_("git -C " + qroot + " rev-parse --short HEAD" + err_null);
+  while (!head.empty() && (head.back() == '\n' || head.back() == '\r' || head.back() == ' '))
+    head.pop_back();
+  if (!head.empty()) {
+    const std::string label = "HEAD (" + head + ")";
+    items.push_back({label, "当前检出版本", [choose, label] { choose("HEAD", label); }});
+  }
+  const std::string branch_format =
+      "%(HEAD)\x1f%(refname:short)\x1f%(refname)\x1f%(upstream:short)\x1f"
+      "%(upstream:track)\x1f%(committerdate:relative)\x1f%(subject)";
+  const std::string raw = git_run_(
+      "git -C " + qroot + " for-each-ref --sort=-committerdate --format=" +
+      shell_quote(branch_format) + " refs/heads refs/remotes refs/tags" + err_null);
+  const auto branches = core::parse_git_branches(raw);
+  for (const core::GitBranch& b : branches) {
+    const std::string kind = b.tag ? "标签" : (b.remote ? "远程分支" : "分支");
+    const std::string label = std::string(b.tag ? "标签 " : (b.remote ? "远程 " : "分支 ")) + b.name;
+    std::string detail = kind;
+    if (!b.rel_date.empty()) detail += " · " + b.rel_date;
+    if (!b.subject.empty()) detail += " · " + sanitize_single_line(b.subject);
+    const std::string ref = b.full_ref.empty() ? b.name : b.full_ref;
+    items.push_back({label, detail, [choose, ref, label] { choose(ref, label); }});
+  }
+  const GitLogView* gl = nullptr;
+  if (Tab* t = active(); t && t->git_log()) {
+    gl = t->git_log();
+  } else {
+    for (const Tab& tab : tabs_) {
+      if (tab.git_log()) {
+        gl = tab.git_log();
+        break;
+      }
+    }
+  }
+  if (gl) {
+    for (const core::GitCommit& c : gl->commits()) {
+      const std::string label = c.short_hash + " · " + sanitize_single_line(c.subject);
+      std::string detail = "提交";
+      if (!c.rel_date.empty()) detail += " · " + c.rel_date;
+      if (!c.author.empty()) detail += " · " + c.author;
+      items.push_back({label, detail, [choose, hash = c.hash, label] { choose(hash, label); }});
+    }
+  }
+  if (items.empty()) {
+    notify("没有可选的版本");
+    return;
+  }
+  picker_.open(slot == 0 ? "选择对比基准版本" : "选择对比目标版本", std::move(items));
+}
+
+void Workspace::run_git_compare() {
+  if (!git_run_ || git_compare_base_ref_.empty() || git_compare_target_ref_.empty()) return;
+  GitLogView* gl = nullptr;
+  for (Tab& tab : tabs_) {
+    if (GitLogView* v = tab.git_log()) {
+      gl = v;
+      break;
+    }
+  }
+  if (!gl) {
+    open_git_log();
+    for (Tab& tab : tabs_) {
+      if (GitLogView* v = tab.git_log()) {
+        gl = v;
+        break;
+      }
+    }
+  }
+  if (!gl) return;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string qroot = shell_quote(root);
+  const std::string err_null = devnull_err(is_remote());
+  const std::string base = shell_quote(git_compare_base_ref_);
+  const std::string target = shell_quote(git_compare_target_ref_);
+  const std::string num = git_run_(
+      "git -C " + qroot + " diff --numstat --no-renames " + base + " " + target + err_null);
+  const std::string ns = git_run_(
+      "git -C " + qroot + " diff --name-status --no-renames " + base + " " + target + err_null);
+  auto files = core::parse_git_commit_files(num + "\n@@NAMESTATUS@@\n" + ns);
+  const size_t count = files.size();
+  gl->set_compare(git_compare_base_ref_, git_compare_base_label_, git_compare_target_ref_,
+                  git_compare_target_label_, std::move(files));
+  notify("对比 " + git_compare_base_label_ + " ↔ " + git_compare_target_label_ + "：" +
+         std::to_string(count) + " 个文件");
+  for (Tab& tab : tabs_) {
+    if (tab.git_log() == gl) {
+      active_ = static_cast<int>(&tab - tabs_.data());
+      focus_right_ = false;
+      break;
+    }
+  }
+  layout_views();
+}
+
+void Workspace::open_git_compare_file(const std::string& base_ref, const std::string& target_ref,
+                                      const core::GitCommitFile& f) {
+  if (!git_run_) return;
+  const std::string root = root_dir_.empty() ? "." : root_dir_;
+  const std::string qroot = shell_quote(root);
+  const std::string err_null = devnull_err(is_remote());
+  std::string before;
+  std::string after;
+  if (f.status != 'A') {
+    const std::string& old_p = f.old_path.empty() ? f.path : f.old_path;
+    before = git_run_("git -C " + qroot + " show " +
+                      shell_quote(base_ref + ":./" + old_p) + err_null);
+  }
+  if (f.status != 'D') {
+    after = git_run_("git -C " + qroot + " show " +
+                     shell_quote(target_ref + ":./" + f.path) + err_null);
+  }
+  const core::Lang lang = core::lang_of(f.path);
+  const std::string old_full =
+      f.status == 'A' ? std::string()
+                      : ws_join(root, f.old_path.empty() ? f.path : f.old_path);
+  const std::string new_full = f.status == 'D' ? std::string() : ws_join(root, f.path);
+  const std::string title = git_compare_base_label_ + " ↔ " + git_compare_target_label_ +
+                            "  ·  " + ws_filename(f.path);
+  open_diff_tab("compare:" + base_ref + ":" + target_ref + ":" + f.path, title, before, after,
+                lang, lang, old_full, new_full);
 }
 
 void Workspace::show_stash_manager() {

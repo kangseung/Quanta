@@ -28,6 +28,10 @@ class GitLogView {
     std::function<void(const core::GitCommit& commit)> on_select_commit;
     std::function<void(const core::GitCommit& commit, const core::GitCommitFile& file)>
         on_open_file_diff;
+    std::function<void()> on_compare_versions;
+    std::function<void(const std::string& base_ref, const std::string& target_ref,
+                       const core::GitCommitFile& file)>
+        on_open_compare_file;
     std::function<void(double x, double y, const core::GitCommit& commit)> on_commit_context;
     std::function<void(const core::GitCommit& commit, int action_id)> on_detail_action;
     std::function<void(const std::string& msg)> on_copy;
@@ -40,6 +44,15 @@ class GitLogView {
   void set_commits(std::vector<core::GitCommit> commits, bool all_branches,
                    const std::string& current_branch);
   void set_selected_files(const std::string& hash, std::vector<core::GitCommitFile> files);
+  void set_compare(std::string base_ref, std::string base_label, std::string target_ref,
+                   std::string target_label, std::vector<core::GitCommitFile> files);
+  void clear_compare() {
+    if (!compare_mode_) return;
+    compare_mode_ = false;
+    ++ui_rev_;
+  }
+  bool compare_mode() const { return compare_mode_; }
+  const std::vector<core::GitCommit>& commits() const { return all_commits_; }
   void set_loading(bool loading) {
     if (loading_ == loading) return;
     loading_ = loading;
@@ -67,7 +80,9 @@ class GitLogView {
   void scroll(double rows);
   double scroll_pos() const { return list_scroll_.pos; }
   uint64_t content_revision() const { return ui_rev_; }
-  uint64_t scroll_revision() const { return rev_mix(list_scroll_.rev, files_scroll_.rev); }
+  uint64_t scroll_revision() const {
+    return rev_mix(rev_mix(list_scroll_.rev, files_scroll_.rev), cmp_scroll_.rev);
+  }
 
  private:
   double toolbar_h() const;
@@ -94,6 +109,19 @@ class GitLogView {
   std::vector<DetailTreeRow> detail_tree_;
   std::set<std::string> collapsed_dirs_;
   void rebuild_detail_tree();
+  void rebuild_compare_tree();
+  bool compare_mode_ = false;
+  std::string cmp_base_ref_;
+  std::string cmp_base_label_;
+  std::string cmp_target_ref_;
+  std::string cmp_target_label_;
+  std::vector<core::GitCommitFile> cmp_files_;
+  std::vector<DetailTreeRow> cmp_tree_;
+  std::set<std::string> cmp_collapsed_;
+  ScrollModel cmp_scroll_;
+  Rect cmp_files_area_;
+  Rect cmp_back_btn_;
+  int hot_cmp_file_ = -1;
 
   bool all_branches_ = true;
   std::string current_branch_;

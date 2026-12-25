@@ -14725,6 +14725,76 @@ void test_rebased_git_workflow(const fs::path& root) {
     ws.draw(pp_back);
   }
 
+  // 版本对比（branch compare）：选基准 HEAD、目标分支 feat，列出差异文件并打开并排 diff。
+  {
+    PositionPainter pp_tab;
+    ws.draw(pp_tab);
+    for (const auto& e : pp_tab.entries) {
+      if (e.text == "Git 日志" && e.baseline < 65.0) {
+        ws.mouse_down(e.x + 5, e.baseline - 4, false);
+        break;
+      }
+    }
+    PositionPainter pp_logbar;
+    ws.draw(pp_logbar);
+    PositionPainter::Entry cmp_btn{};
+    for (const auto& e : pp_logbar.entries) {
+      if (e.text == "对比" && e.x > 288.0 && e.baseline < 140.0) {
+        cmp_btn = e;
+        break;
+      }
+    }
+    check(!cmp_btn.text.empty(), "GitLogView 工具栏提供版本对比入口");
+    ws.mouse_down(cmp_btn.x + 4, cmp_btn.baseline - 4, false);
+    PositionPainter pp_pick_base;
+    ws.draw(pp_pick_base);
+    ws.text("HEAD");
+    ui::KeyEvent pick_base;
+    pick_base.key = ui::Key::Enter;
+    ws.key(pick_base);
+    PositionPainter pp_pick_target;
+    ws.draw(pp_pick_target);
+    const bool pick_target_open =
+        std::any_of(pp_pick_target.entries.begin(), pp_pick_target.entries.end(),
+                    [](const auto& e) { return e.text.find("选择对比目标版本") != std::string::npos; });
+    ws.text("分支 feat");
+    ui::KeyEvent pick_target;
+    pick_target.key = ui::Key::Enter;
+    ws.key(pick_target);
+    PositionPainter pp_cmp;
+    ws.draw(pp_cmp);
+    bool cmp_header = false;
+    bool cmp_file = false;
+    PositionPainter::Entry feat_file{};
+    for (const auto& e : pp_cmp.entries) {
+      if (e.text.find("HEAD") != std::string::npos &&
+          e.text.find("feat") != std::string::npos && e.baseline > 60.0 && e.baseline < 200.0)
+        cmp_header = true;
+      if (e.text == "feat.cpp") {
+        cmp_file = true;
+        feat_file = e;
+      }
+    }
+    check(pick_target_open && cmp_header && cmp_file,
+          "GitLogView 版本对比列出两个版本之间的改动文件");
+    const int before_tabs = ws.tab_count();
+    if (cmp_file) ws.mouse_down(feat_file.x + 4, feat_file.baseline - 4, false);
+    PositionPainter pp_cmp_diff;
+    ws.draw(pp_cmp_diff);
+    const bool saw_new_file_content =
+        std::any_of(pp_cmp_diff.entries.begin(), pp_cmp_diff.entries.end(), [](const auto& e) {
+          return e.text.find("feat =") != std::string::npos;
+        });
+    check(ws.tab_count() > before_tabs && saw_new_file_content,
+          "点击版本对比中的文件打开并排 Diff 并显示目标版本内容");
+    ws.mouse_down(log_btn.x + 6, log_btn.baseline - 4, false);
+    PositionPainter pp_cmp_back;
+    ws.draw(pp_cmp_back);
+    ui::KeyEvent esc_cmp;
+    esc_cmp.key = ui::Key::Escape;
+    ws.key(esc_cmp);
+  }
+
   // 3) 真实渲染 GitLogView + SCM 到 PNG 并验证 Alt+B Blame 边栏
   {
     cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 860);

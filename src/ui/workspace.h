@@ -840,6 +840,10 @@ class Workspace {
   void scm_conflict_op(bool cont);
   void git_branch_menu(const core::GitBranch& b);
   void git_commit_menu(double x, double y, const core::GitCommit& c);
+  void show_git_compare_picker(int slot);
+  void run_git_compare();
+  void open_git_compare_file(const std::string& base_ref, const std::string& target_ref,
+                             const core::GitCommitFile& file);
   void show_stash_manager();
   void open_interactive_rebase(const std::string& onto_ref);
   void toggle_git_blame();
@@ -1599,6 +1603,10 @@ class Workspace {
   bool git_log_running_ = false;
   bool git_log_pending_ = false;
   std::thread git_log_thread_;
+  std::string git_compare_base_ref_;
+  std::string git_compare_base_label_;
+  std::string git_compare_target_ref_;
+  std::string git_compare_target_label_;
   std::mutex git_commit_mu_;
   uint64_t git_commit_generation_ = 0;
   uint64_t git_commit_result_gen_ = 0;

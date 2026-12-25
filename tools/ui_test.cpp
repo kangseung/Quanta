@@ -3885,10 +3885,19 @@ void test_git_log_and_scm_views() {
   log.place({0, 0, 1100, 640});
   std::string selected_sha;
   std::string diff_file;
+  std::string cmp_base;
+  std::string cmp_target;
+  std::string cmp_file;
   ui::GitLogView::Actions log_act;
   log_act.on_select_commit = [&](const core::GitCommit& c) { selected_sha = c.hash; };
   log_act.on_open_file_diff = [&](const core::GitCommit&, const core::GitCommitFile& f) {
     diff_file = f.path;
+  };
+  log_act.on_open_compare_file = [&](const std::string& base, const std::string& target,
+                                     const core::GitCommitFile& f) {
+    cmp_base = base;
+    cmp_target = target;
+    cmp_file = f.path;
   };
   log.set_actions(std::move(log_act));
   auto commits = core::parse_git_log(
@@ -3955,6 +3964,36 @@ void test_git_log_and_scm_views() {
   }
   check(has_dir_hdr && has_leaf_name,
         "GitLogView 详情区按目录聚合展示完整文件名而非截断长路径");
+
+  // 版本对比模式：列出两个版本间所有改动文件，点击文件回调打开并排 Diff
+  log.set_compare("h2", "h2 · feat", "h1", "h1 · init",
+                  {core::GitCommitFile{'M', "", "src/main.cpp", 10, 2},
+                   core::GitCommitFile{'A', "", "new.txt", 5, 0}});
+  RecordingPainter cmp_painter;
+  log.draw(cmp_painter, light);
+  std::string cmp_title;
+  double cmp_file_x = -1, cmp_file_y = -1;
+  for (size_t i = 0; i < cmp_painter.texts.size(); ++i) {
+    if (cmp_painter.texts[i].find("h2 · feat") != std::string::npos &&
+        cmp_painter.texts[i].find("h1 · init") != std::string::npos)
+      cmp_title = cmp_painter.texts[i];
+    if (cmp_painter.texts[i] == "main.cpp") {
+      cmp_file_x = cmp_painter.text_xs[i] + 2;
+      cmp_file_y = cmp_painter.text_ys[i] - 5;
+    }
+  }
+  bool saw_compare_count = false;
+  for (const std::string& txt : cmp_painter.texts)
+    if (txt.find("2 个改动文件") != std::string::npos) saw_compare_count = true;
+  check(log.compare_mode() && !cmp_title.empty() && saw_compare_count,
+        "GitLogView 版本对比展示基准/目标标题与改动文件数量");
+  log.mouse_down(cmp_file_x, cmp_file_y);
+  check(cmp_base == "h2" && cmp_target == "h1" && cmp_file == "src/main.cpp",
+        "GitLogView 点击对比文件回调基准/目标版本与文件路径");
+  ui::KeyEvent cmp_esc;
+  cmp_esc.key = ui::Key::Escape;
+  log.key(cmp_esc);
+  check(!log.compare_mode(), "GitLogView 对比模式按 Esc 返回提交列表");
 
   // 2) Scm：冲突/暂存/更改分组 + 内联提交框输入与 Ctrl+Enter 提交
   ui::Scm scm;
