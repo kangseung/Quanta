@@ -358,7 +358,11 @@ bool Sidebar::reveal(const std::string& path) {
     focused_ = true;
     focused_row_ = static_cast<int>(i);
     select_only(static_cast<int>(i));
+    const double list_h = std::max(0.0, list_bottom() - tree_top());
+    scroll_.ensure_visible(static_cast<int>(i), static_cast<int>(rows_.size()),
+                           std::max(1.0, list_h / row_h()));
     clamp_scroll();
+    ++ui_rev_;
     return true;
   }
   return false;
@@ -609,8 +613,9 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
     return true;
   }
   if (dirty_) rebuild();
-  // 右侧滚动条：按下就滚过去，按住拖跟着走
-  if (x >= area_.right() - 12 && y >= tree_top() && y <= list_bottom()) {
+  // 右侧滚动条：按下就滚过去，按住拖跟着走（热区比绘制宽一些，且与侧栏拉伸边界错开）
+  if (x >= area_.right() - 17 && x <= area_.right() - 4 && y >= tree_top() &&
+      y <= list_bottom()) {
     scroll_drag_ = true;
     scroll_to_y(y);
     return true;
@@ -1082,9 +1087,9 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
         std::max(24.0, track_h * vis_rows_f / static_cast<double>(rows_.size()));
     const double thumb_y =
         top + (track_h - thumb_h) * scroll_.ratio(static_cast<int>(rows_.size()), vis_rows_f);
-    p.fill_rounded(Rect{area_.right() - 8, top + 2, 5, std::max(0.0, track_h - 4)}, 2.5,
+    p.fill_rounded(Rect{area_.right() - 13, top + 2, 8, std::max(0.0, track_h - 4)}, 4.0,
                    t.text_tertiary.with_alpha(0.08));
-    p.fill_rounded(Rect{area_.right() - 8, thumb_y, 5, thumb_h}, 2.5,
+    p.fill_rounded(Rect{area_.right() - 13, thumb_y, 8, thumb_h}, 4.0,
                    t.text_tertiary.with_alpha(0.45));
   }
 

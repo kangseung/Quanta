@@ -8500,14 +8500,27 @@ void test_modal_drag_isolation(const fs::path& root) {
 }
 
 void test_tab_context_reveal(const fs::path& root) {
-  const fs::path source = root / "tab-menu.cpp";
+  const fs::path project = root / "tab-menu-dir";
+  fs::create_directories(project);
+  for (int i = 0; i < 60; ++i) {
+    const std::string name = "f" + std::to_string(i) + ".txt";
+    write_file(project / name, "x\n");
+  }
+  const fs::path source = project / "f55.txt";
   write_file(source, "int main() {}\n");
   ui::Workspace workspace(ui::Theme{});
   workspace.set_metrics(8, 16, 20, 15);
   workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
   workspace.open_path(source.string());
   PositionPainter painter;
   workspace.draw(painter);  // 先走一遍布局，标签框才有坐标
+  const auto sidebar_has = [&](const std::string& name) {
+    return std::any_of(painter.entries.begin(), painter.entries.end(), [&](const auto& entry) {
+      return entry.text == name && entry.x < 240 && entry.baseline > 80;
+    });
+  };
+  check(!sidebar_has("f55.txt"), "文件树深处文件初始不在可见区域内");
   painter.entries.clear();
   workspace.right_click(340, 45);
   workspace.draw(painter);
@@ -8519,6 +8532,62 @@ void test_tab_context_reveal(const fs::path& root) {
 
   check(shown("在文件管理器中显示") && shown("在文件树中定位"),
         "标签右键菜单能直接在文件管理器中显示");
+  bool clicked = false;
+  for (const auto& entry : painter.entries) {
+    if (entry.text != "在文件树中定位") continue;
+    const double cy = entry.baseline - painter.ascent() + painter.line_height() / 2;
+    workspace.mouse_down(entry.x + 2, cy, false);
+    workspace.mouse_up(entry.x + 2, cy);
+    clicked = true;
+    break;
+  }
+  PositionPainter after;
+  workspace.draw(after);
+  check(clicked &&
+            std::any_of(after.entries.begin(), after.entries.end(), [](const auto& entry) {
+              return entry.text == "f55.txt" && entry.x < 240 && entry.baseline > 80;
+            }),
+        "标签右键「在文件树中定位」会滚动并选中文件树里的目标文件");
+}
+
+void test_sidebar_scrollbar_vs_resize(const fs::path& root) {
+  const fs::path project = root / "sidebar-scrollbar";
+  fs::create_directories(project);
+  for (int i = 0; i < 80; ++i) {
+    write_file(project / ("item_" + std::to_string(i) + ".txt"), "x\n");
+  }
+  ui::Workspace workspace(ui::Theme{});
+  workspace.set_metrics(8, 16, 20, 15);
+  workspace.resize(1280, 860);
+  workspace.open_folder(project.string());
+  workspace.open_path((project / "item_0.txt").string());
+  PositionPainter before;
+  workspace.draw(before);
+  const auto sidebar_names = [](const PositionPainter& p) {
+    std::string out;
+    for (const auto& e : p.entries)
+      if (e.x < 280 && e.baseline > 80 && e.text.rfind("item_", 0) == 0) out += e.text + "|";
+    return out;
+  };
+  double tab_x_before = -1;
+  for (const auto& e : before.entries)
+    if (e.text.find("item_0.txt") != std::string::npos && e.x >= 288 && e.baseline < 65)
+      tab_x_before = e.x;
+  const std::string names_before = sidebar_names(before);
+  // 文件树滚动条在右边界内侧（editor_x - 17 .. editor_x - 4），不应触发侧栏横向拉伸。
+  workspace.mouse_down(280, 150, false);
+  workspace.mouse_move(340, 400);
+  workspace.mouse_up(340, 400);
+  PositionPainter after;
+  workspace.draw(after);
+  double tab_x_after = -1;
+  for (const auto& e : after.entries)
+    if (e.text.find("item_0.txt") != std::string::npos && e.x >= 288 && e.baseline < 65)
+      tab_x_after = e.x;
+  check(tab_x_before > 0 && tab_x_after == tab_x_before,
+        "文件树右侧滚动条区域不再触发侧栏横向拉伸");
+  check(!names_before.empty() && sidebar_names(after) != names_before,
+        "按住文件树右侧滚动条可以上下拖动滚动文件树");
 }
 
 void test_cmake_completion(const fs::path& root) {
@@ -8610,6 +8679,65 @@ void test_modal_right_click_isolation(const fs::path& root) {
       });
   check(!leaked_side_hover, "顶部下拉菜单展开时鼠标移动不会隔着菜单高亮底层文件树行");
   workspace.key(escape);
+
+  // 文件树已有选中项时，右键其它文件仍应能悬停并点击菜单项。
+  const fs::path ctx_root = root / "ctx-proj";
+  const fs::path ctx_a = ctx_root / "ctx-a.txt";
+  const fs::path ctx_b = ctx_root / "ctx-b.txt";
+  write_file(ctx_a, "a\n");
+  write_file(ctx_b, "b\n");
+  workspace.open_folder(core::from_path(ctx_root));
+  MemoryClipboard ctx_clip;
+  workspace.set_clipboard(&ctx_clip);
+  PositionPainter p_ctx;
+  workspace.draw(p_ctx);
+  for (const auto& e : p_ctx.entries) {
+    if (e.text == "ctx-a.txt" && e.x < 240) {
+      const double cy = e.baseline - p_ctx.ascent() + p_ctx.line_height() / 2;
+      workspace.mouse_down(e.x + 2, cy, false);
+      workspace.mouse_up(e.x + 2, cy);
+      break;
+    }
+  }
+  PositionPainter p_ctx2;
+  workspace.draw(p_ctx2);
+  bool opened_ctx = false;
+  for (const auto& e : p_ctx2.entries) {
+    if (e.text == "ctx-b.txt" && e.x < 240) {
+      const double cy = e.baseline - p_ctx2.ascent() + p_ctx2.line_height() / 2;
+      workspace.mouse_move(e.x + 2, cy);
+      workspace.right_click(e.x + 2, cy);
+      opened_ctx = true;
+      break;
+    }
+  }
+  PositionPainter p_menu;
+  workspace.draw(p_menu);
+  struct HoverCapture : public PositionPainter {
+    std::vector<ui::Rect> hot_rects;
+    void fill_rounded(ui::Rect r, double, ui::Color c) override {
+      if (c.a > 0.1 && c.a < 0.3) hot_rects.push_back(r);
+    }
+  };
+  bool clicked_copy = false;
+  bool hovered_copy = false;
+  for (const auto& e : p_menu.entries) {
+    if (e.text != "复制路径") continue;
+    const double cy = e.baseline - p_menu.ascent() + p_menu.line_height() / 2;
+    workspace.mouse_move(e.x + 3, cy);
+    HoverCapture p_menu_hover;
+    workspace.draw(p_menu_hover);
+    for (const auto& r : p_menu_hover.hot_rects)
+      if (r.w > 100 && r.y <= cy && r.bottom() >= cy && r.x <= e.x && r.right() >= e.x)
+        hovered_copy = true;
+    workspace.mouse_down(e.x + 3, cy, false);
+    workspace.mouse_up(e.x + 3, cy);
+    clicked_copy = true;
+    break;
+  }
+  check(opened_ctx && hovered_copy && clicked_copy &&
+            ctx_clip.value == core::from_path(ctx_b) && fs::exists(ctx_a),
+        "文件树已有选中项时右键其它文件的菜单可以悬停并点击");
 }
 
 void test_settings_single_click(const fs::path& root) {
@@ -16049,6 +16177,7 @@ int main(int argc, char** argv) {
   test_panel_wheel_scroll(temp.path);
   test_modal_scroll_isolation(temp.path);
   test_modal_drag_isolation(temp.path);
+  test_sidebar_scrollbar_vs_resize(temp.path);
   test_cmake_completion(temp.path);
   test_tab_context_reveal(temp.path);
   test_modal_right_click_isolation(temp.path);

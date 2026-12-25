@@ -286,6 +286,11 @@ void Workspace::right_click(double x, double y) {
     ~ScopeCursorSync() { ws.sync_cursor(); }
   } cursor_sync{*this};
   full_repaint_ = true;
+  // 右键打开新菜单前收掉之前左键留下的文件树拖拽候选，避免点击菜单后误触发拖拽移动。
+  tree_drag_ = false;
+  tree_drag_path_.clear();
+  dragging_ = false;
+  block_drag_ = false;
   // 模态浮层未关闭时，右键不能落到它下面的编辑器、文件树或终端。
   // 右键隔离按当前可见区为准：切走设置标签页时不再拦截正常文件编辑的快捷键/右键。
   if (dialog_.active() || prompt_.active() || picker_.active() || ref_popup_.active() ||
@@ -483,6 +488,7 @@ void Workspace::right_click(double x, double y) {
                            if (idx < static_cast<int>(tabs_.size())) {
                              sidebar_open_ = true;
                              side_tab_ = SideTab::Explorer;
+                             set_focus(FocusArea::Sidebar);
                              layout_views();
                              const std::string& p = tabs_[static_cast<size_t>(idx)].doc->path();
                              sidebar_.reveal(ws_abs(p));
@@ -1489,7 +1495,7 @@ int Workspace::drag_edge_at(double x, double y) const {
   if (y >= menu_h() && y < work_bottom() && sidebar_open_) {
     const bool on_side =
         sidebar_right_ ? (x >= content_right_ - 2 && x <= content_right_ + 6)
-                       : (x >= editor_x_ - 8 && x <= editor_x_ + 8 && editor_x_ > 0);
+                       : (x >= editor_x_ - 3 && x <= editor_x_ + 8 && editor_x_ > 0);
     if (on_side) return 1;
   }
   if (!zen_ && ipython_panel_open_ && !ipython_dock_rect_.empty() &&
@@ -2523,6 +2529,12 @@ void Workspace::mouse_move(double x, double y) {
   }
   last_x_ = x;
   last_y_ = y;
+  // ContextMenu 优先消费悬停，不能被其他浮层或面板的提前返回分支吃掉。
+  if (ctx_.active()) {
+    ctx_.mouse_move(x, y);
+    overlay_move_dirty_ = true;
+    return;
+  }
   if (debug_toolbar_drag_) {
     debug_toolbar_off_x_ = debug_toolbar_drag_off_x0_ + (x - debug_toolbar_drag_x0_);
     debug_toolbar_off_y_ = debug_toolbar_drag_off_y0_ + (y - debug_toolbar_drag_y0_);
@@ -2898,6 +2910,7 @@ void Workspace::cancel_drags() {
 
 
 void Workspace::mouse_up(double x, double y) {
+  if (!tree_drag_) tree_drag_path_.clear();
   const bool plain_editor_up =
       (dragging_ || ed_scroll_drag_) && !prompt_.active() && !picker_.active() &&
       !find_.active() && !dialog_.active() && !search_view_.focus() &&
