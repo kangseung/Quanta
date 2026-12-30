@@ -16,7 +16,7 @@ namespace ui {
 
 /// 数据面板里一次点击命中的条目。
 struct DataPanelHit {
-  enum class Kind { Nothing, Variable, Figure, PageTab, Filter, PlotAction };
+  enum class Kind { Nothing, Variable, Figure, PageTab, Filter, PlotAction, Scrollbar };
   Kind kind = Kind::Nothing;
   int index = -1;
 
@@ -78,6 +78,8 @@ class DataPanel {
     if (!on) scroll_.reset(scroll_.pos);
   }
   DataPanelHit mouse_down(double x, double y);
+  void mouse_up();
+  bool scrollbar_dragging() const { return scrollbar_drag_; }
 
   static constexpr double kWidth = 240;
   static constexpr double kHeaderH = 34;
@@ -114,6 +116,9 @@ class DataPanel {
   std::vector<Row> build_rows() const;
   int visible_results() const;
   DataPanelHit hit_at(double x, double y) const;
+  Rect scrollbar_track_rect() const;
+  Rect scrollbar_thumb_rect() const;
+  void scrollbar_drag_to(double y);
   double plot_fit_scale() const;
 
   core::IpythonDataSnapshot snapshot_;
@@ -122,6 +127,8 @@ class DataPanel {
   uint64_t ui_rev_ = 0;
   ScrollModel scroll_;
   DataPanelHit hot_;
+  bool scrollbar_drag_ = false;
+  double scrollbar_grab_ = 0.5;
   double adv_ = 9;
   double adv_wide_ = 18;
   double lh_ = 20;

@@ -763,12 +763,10 @@ Workspace::~Workspace() {
   remote_io_cv_.notify_all();
   if (remote_io_thread_.joinable()) remote_io_thread_.join();
   ++search_generation_;
-  {
-    std::lock_guard<std::mutex> lock(search_mu_);
-    search_stop_ = true;
-  }
-  search_cv_.notify_one();
-  if (search_thread_.joinable()) search_thread_.join();
+  search_ready_.store(false);
+  for (SearchTask& task : search_tasks_)
+    if (task.thread.joinable()) task.thread.join();
+  search_tasks_.clear();
   if (scm_thread_.joinable()) scm_thread_.join();
   if (git_op_thread_.joinable()) git_op_thread_.join();
   if (git_diff_thread_.joinable()) git_diff_thread_.join();

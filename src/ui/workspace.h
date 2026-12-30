@@ -1042,7 +1042,7 @@ class Workspace {
   void tree_paste();
   enum class SearchTarget { Sidebar, Picker, Replace };
   void start_search(SearchTarget target, const std::string& query);
-  void search_worker();
+  void cancel_sidebar_search();
   void run_project_search(const std::string& query);
   void run_sidebar_search();
   void open_search_hit(int index);
@@ -1781,15 +1781,17 @@ class Workspace {
     std::string query;
     core::SearchResult result;
   };
-  // 新查询先递增序号取消旧任务；后台线程只写 completion，不接触任何控件。
-  std::thread search_thread_;
+  // 每次搜索独立线程执行；新查询/停止只递增序号取消旧任务，不阻塞 UI 等旧任务结束。
+  void run_search(SearchRequest request);
+  struct SearchTask {
+    std::thread thread;
+    std::shared_ptr<std::atomic<bool>> done;
+  };
+  std::vector<SearchTask> search_tasks_;
   std::atomic<uint64_t> search_generation_{0};
   std::atomic<bool> search_ready_{false};
   std::mutex search_mu_;
-  std::condition_variable search_cv_;
-  std::optional<SearchRequest> search_request_;
   SearchCompletion search_completion_;
-  bool search_stop_ = false;
   // git status 在慢目录上能跑好几秒，放后台线程里跑，别把界面锁住
   std::thread scm_thread_;
   std::atomic<bool> scm_running_{false};

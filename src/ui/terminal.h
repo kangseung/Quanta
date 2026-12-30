@@ -123,6 +123,7 @@ class Terminal {
   void mouse_up();
   bool scroll(double x, double y, double delta_lines, bool shift = false);
   bool selecting() const { return selecting_; }
+  bool dragging_scrollbar() const { return sb_dragging_; }
   bool has_selection() const { return vt_.has_selection(); }
   std::string selection_text() const { return vt_.selection_text(); }
   void clear_selection() {
@@ -155,6 +156,8 @@ class Terminal {
   void search_move(size_t pos, bool selecting);
   void search_replace_selection(std::string_view text);
   size_t search_offset_at(double x) const;
+  bool scrollbar_geometry(Rect* track_out, Rect* thumb_out) const;
+  void scrollbar_drag_to(double y);
   void draw_search_bar(Painter& p, const Theme& t);
 
   core::VtTerminal vt_{80, 24, kMaxBufferBytes};
@@ -194,6 +197,8 @@ class Terminal {
   Rect effective_body() const;
   bool has_prev_frame_ = false;
   bool prev_had_scrollbar_ = false;
+  bool sb_dragging_ = false;
+  double sb_grab_ = 0.5;
   Rect prev_area_{};
   std::chrono::steady_clock::time_point hold_started_at_{};
   Color last_panel_{};

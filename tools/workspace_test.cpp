@@ -11615,6 +11615,105 @@ void test_sidebar_search_group_and_open(const fs::path& root) {
         "双击搜索命中后把标记代码滚动到代码编辑区垂直中央");
 }
 
+void test_sidebar_search_cancel_and_restart(const fs::path& root) {
+  const fs::path project = root / "sidebar-search-cancel";
+  const fs::path a = project / "a.cpp";
+  const fs::path b = project / "b.cpp";
+  write_file(a, "alpha_value\n");
+  write_file(b, "beta_value\n");
+
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(project.string());
+  ws.open_path(b.string());
+  const auto wait_search = [&ws] {
+    for (int i = 0; i < 2000; ++i) {
+      if (ws.poll_search()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  };
+  const auto find_sidebar = [](const PositionPainter& p, const std::string& needle,
+                               double& x, double& y) {
+    for (const auto& e : p.entries) {
+      if (e.x < 300.0 && e.text.find(needle) != std::string::npos) {
+        x = e.x;
+        y = e.baseline;
+        return true;
+      }
+    }
+    return false;
+  };
+  ui::KeyEvent search;
+  search.ctrl = true;
+  search.shift = true;
+  search.code = 'f';
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  ui::KeyEvent select_all;
+  select_all.ctrl = true;
+  select_all.code = 'a';
+
+  ws.key(search);
+  ws.text("alpha");
+  ws.key(enter);
+  PositionPainter p0;
+  ws.draw(p0);
+  double stop_x = 0;
+  double stop_y = 0;
+  check(find_sidebar(p0, "停止", stop_x, stop_y), "搜索进行中显示「停止」按钮");
+  if (stop_x <= 0) return;
+  ws.mouse_down(stop_x + 6, stop_y - p0.ascent() + p0.line_height() / 2.0, false);
+  ws.mouse_up(stop_x + 6, stop_y - p0.ascent() + p0.line_height() / 2.0);
+  PositionPainter p1;
+  ws.draw(p1);
+  double dummy_x = 0;
+  double dummy_y = 0;
+  check(find_sidebar(p1, "已停止搜索", dummy_x, dummy_y) &&
+            !find_sidebar(p1, "正在搜索", dummy_x, dummy_y),
+        "点击停止按钮后搜索立即停止并显示已停止提示");
+  check(!ws.poll_search(), "停止后旧搜索结果不会回写界面");
+
+  // 停止后无需等待旧任务，直接输入新关键字回车即可开始新搜索。
+  ws.key(select_all);
+  ws.text("beta");
+  ws.key(enter);
+  check(wait_search(), "停止后重新输入关键字回车可立即得到新结果");
+  PositionPainter p2;
+  ws.draw(p2);
+  check(find_sidebar(p2, "b.cpp", dummy_x, dummy_y) &&
+            find_sidebar(p2, "行 1", dummy_x, dummy_y) &&
+            !find_sidebar(p2, "a.cpp", dummy_x, dummy_y),
+        "停止后新搜索只展示新查询结果");
+
+  // 连续两次回车：第二次查询无需等待第一次搜索结束，旧结果也不会覆盖新结果。
+  ws.key(select_all);
+  ws.text("alpha");
+  ws.key(enter);
+  ws.key(select_all);
+  ws.text("beta");
+  ws.key(enter);
+  check(wait_search(), "连续重新搜索时新查询立即返回结果");
+  PositionPainter p3;
+  ws.draw(p3);
+  check(find_sidebar(p3, "b.cpp", dummy_x, dummy_y) &&
+            !find_sidebar(p3, "a.cpp", dummy_x, dummy_y),
+        "连续重新搜索时旧查询结果不会覆盖新查询");
+
+  // Esc 在搜索中同样停止搜索而不是退出搜索侧栏。
+  ws.key(select_all);
+  ws.text("alpha");
+  ws.key(enter);
+  ui::KeyEvent esc;
+  esc.key = ui::Key::Escape;
+  ws.key(esc);
+  PositionPainter p4;
+  ws.draw(p4);
+  check(find_sidebar(p4, "已停止搜索", dummy_x, dummy_y),
+        "搜索中按 Esc 停止搜索并保留搜索侧栏");
+}
+
 void test_sidebar_search_escape_returns_to_editor(const fs::path& root) {
   const fs::path file = root / "search-esc.txt";
   write_file(file, "hello\n");
@@ -14115,6 +14214,18 @@ void test_ipython_data_panel_scrolling() {
   check(has_entry(painter, "v23") && !has_entry(painter, "v00") &&
             has_entry(painter, "图 2  figures/fig_0002.png"),
         "数据面板：滚轮滚动列表后显示后续变量与图项");
+
+  panel.scroll(-100);
+  PositionPainter sb_painter;
+  panel.draw(sb_painter, theme);
+  check(panel.scroll_pos() < 0.5, "数据面板：滚回顶部后滚动位置归零");
+  const ui::DataPanelHit sb_hit = panel.mouse_down(236, 140);
+  check(sb_hit.kind == ui::DataPanelHit::Kind::Scrollbar && panel.scrollbar_dragging(),
+        "数据面板：右侧滚动条支持按下拖拽");
+  panel.mouse_move(236, 290);
+  check(panel.scroll_pos() > 5.0, "数据面板：拖动滚动条滚动变量列表");
+  panel.mouse_up();
+  check(!panel.scrollbar_dragging(), "数据面板：释放后结束滚动条拖拽");
 
   panel.resize({0, 0, 240, 1800});
   panel.clear();
@@ -19111,6 +19222,7 @@ int main(int argc, char** argv) {
   test_search_excludes_settings(temp.path);
   test_sidebar_search_replace(temp.path);
   test_sidebar_search_group_and_open(temp.path);
+  test_sidebar_search_cancel_and_restart(temp.path);
   test_sidebar_replace_filter_and_step(temp.path);
   test_sidebar_replace_pending_query(temp.path);
   test_sidebar_replace_while_searching(temp.path);

@@ -67,6 +67,9 @@ class SearchView {
   bool replace_field_focused() const { return focus_ && field_ == Field::Replace; }
   Rect replace_one_button_rect() const;
   Rect replace_all_button_rect() const;
+  /// 搜索进行中出现的「停止」按钮（可在任意耗时搜索时中断）。
+  Rect stop_button_rect() const;
+  void set_search_cancelled(std::string note);
   /// 选中第 index 条结果（越界时夹到首尾，空列表清空选中）并滚到可见位置。
   void select_hit(int index);
 
@@ -76,6 +79,7 @@ class SearchView {
   int selected_hit() const { return selected_; }
   bool truncated() const { return truncated_; }
   bool searching() const { return searching_; }
+  bool stopped() const { return stopped_; }
   const std::string& error() const { return error_; }
   /// 当前结果对应的查询串（set_searching/clear_results 后为空）。
   const std::string& result_query() const { return result_query_; }
@@ -94,7 +98,7 @@ class SearchView {
     return visible_ && field_at(x, y, f);
   }
   /// 点击命中行：返回命中下标（单击只选中，双击由调用方打开）；文件分组头折叠返回 -6；
-  /// 输入框 -2；选项变化 -3；替换按钮 -4/-5；没命中 -1。
+  /// 输入框 -2；选项变化 -3；替换按钮 -4/-5；搜索中停止按钮 -7；没命中 -1。
   int mouse_down(double x, double y, bool shift = false, bool double_click = false);
   void mouse_move(double x, double y);
   void mouse_up();
@@ -170,7 +174,9 @@ class SearchView {
   bool visible_ = false;
   bool focus_ = false;
   bool searching_ = false;
+  bool stopped_ = false;
   bool truncated_ = false;
+  bool hot_stop_ = false;
   core::SearchOptions options_;
   bool options_changed_ = false;
   ScrollModel scroll_;

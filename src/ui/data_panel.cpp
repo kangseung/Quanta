@@ -251,6 +251,44 @@ std::vector<DataPanel::Row> DataPanel::build_rows() const {
   return rows;
 }
 
+Rect DataPanel::scrollbar_track_rect() const {
+  const double top = list_top();
+  return Rect{area_.right() - 10.0, top + 3.0, 10.0,
+              std::max(0.0, area_.bottom() - top - 6.0)};
+}
+
+Rect DataPanel::scrollbar_thumb_rect() const {
+  const std::vector<Row> rows = build_rows();
+  const double top = list_top();
+  const double vis = std::max(1.0, std::max(0.0, area_.bottom() - top) / row_h());
+  const Rect track = scrollbar_track_rect();
+  const double thumb_h = std::min(
+      track.h, std::max(20.0, track.h * vis / static_cast<double>(std::max<size_t>(1, rows.size()))));
+  const double max_scroll = std::max(0.0, static_cast<double>(rows.size()) - vis);
+  const double frac =
+      max_scroll > 0.0 ? std::clamp(scroll_.pos / max_scroll, 0.0, 1.0) : 0.0;
+  return Rect{area_.right() - 5.0, track.y + (track.h - thumb_h) * frac, 3.5, thumb_h};
+}
+
+void DataPanel::scrollbar_drag_to(double y) {
+  if (page_ != Page::Variables || !has_data()) return;
+  const std::vector<Row> rows = build_rows();
+  if (rows.empty()) return;
+  const double top = list_top();
+  const double vis = std::max(1.0, std::max(0.0, area_.bottom() - top) / row_h());
+  if (static_cast<int>(rows.size()) <= static_cast<int>(std::floor(vis))) return;
+  const Rect track = scrollbar_track_rect();
+  if (track.h <= 0.0) return;
+  const double thumb_h = std::min(
+      track.h, std::max(20.0, track.h * vis / static_cast<double>(rows.size())));
+  const double span = std::max(1.0, track.h - thumb_h);
+  const double frac =
+      std::clamp((y - track.y - scrollbar_grab_ * thumb_h) / span, 0.0, 1.0);
+  const double target = frac * std::max(0.0, static_cast<double>(rows.size()) - vis);
+  scroll_.scroll_to(target, static_cast<int>(rows.size()), vis);
+  ++ui_rev_;
+}
+
 DataPanelHit DataPanel::hit_at(double x, double y) const {
   if (!visible_ || !has_data()) return {};
   if (x < area_.x || x >= area_.right() || y < area_.y || y >= area_.bottom()) return {};
@@ -267,6 +305,14 @@ DataPanelHit DataPanel::hit_at(double x, double y) const {
     if (y < top) return {};
     const std::vector<Row> rows = build_rows();
     if (rows.empty()) return {};
+    const double vis_rows = std::max(1.0, std::max(0.0, area_.bottom() - top) / row_h());
+    const bool need_scroll =
+        static_cast<int>(rows.size()) > static_cast<int>(std::floor(vis_rows));
+    if (need_scroll) {
+      const Rect track = scrollbar_track_rect();
+      if (x >= track.x && x < area_.right() && y >= track.y && y < area_.bottom())
+        return {DataPanelHit::Kind::Scrollbar, 0};
+    }
     const int row = scroll_.hit_row(y - top, row_h(), static_cast<int>(rows.size()));
     if (row < 0 || row >= static_cast<int>(rows.size())) return {};
     const Row& r = rows[static_cast<size_t>(row)];
@@ -293,6 +339,10 @@ DataPanelHit DataPanel::hit_at(double x, double y) const {
 
 void DataPanel::mouse_move(double x, double y) {
   if (!visible_) return;
+  if (scrollbar_drag_) {
+    scrollbar_drag_to(y);
+    return;
+  }
   const DataPanelHit next = hit_at(x, y);
   if (next != hot_) {
     hot_ = next;
@@ -318,7 +368,22 @@ void DataPanel::scroll(double rows) {
 
 DataPanelHit DataPanel::mouse_down(double x, double y) {
   if (!visible_) return {};
-  return hit_at(x, y);
+  const DataPanelHit hit = hit_at(x, y);
+  if (hit.kind == DataPanelHit::Kind::Scrollbar) {
+    const Rect thumb = scrollbar_thumb_rect();
+    scrollbar_drag_ = true;
+    scrollbar_grab_ =
+        (y >= thumb.y && y < thumb.bottom()) ? (y - thumb.y) / std::max(1.0, thumb.h) : 0.5;
+    scrollbar_drag_to(y);
+    ++ui_rev_;
+  }
+  return hit;
+}
+
+void DataPanel::mouse_up() {
+  if (!scrollbar_drag_) return;
+  scrollbar_drag_ = false;
+  ++ui_rev_;
 }
 
 void DataPanel::draw(Painter& p, const Theme& t) {
@@ -468,14 +533,12 @@ void DataPanel::draw(Painter& p, const Theme& t) {
       }
     }
     if (need_scroll && area_h > 20.0) {
-      const double track_h = std::max(0.0, area_h - 6.0);
-      const double thumb_h = std::max(20.0, track_h * vis_rows / static_cast<double>(rows.size()));
-      const double thumb_y =
-          top + 3.0 + (track_h - thumb_h) * scroll_.ratio(static_cast<int>(rows.size()), vis_rows);
-      p.fill_rounded(Rect{area_.right() - 5, top + 3.0, 3.5, track_h}, 1.75,
-                     t.text_tertiary.with_alpha(0.08));
-      p.fill_rounded(Rect{area_.right() - 5, thumb_y, 3.5, thumb_h}, 1.75,
-                     t.text_tertiary.with_alpha(0.40));
+      const Rect track = scrollbar_track_rect();
+      const Rect thumb = scrollbar_thumb_rect();
+      const bool active_drag = scrollbar_drag_ || hot_.kind == DataPanelHit::Kind::Scrollbar;
+      p.fill_rounded(Rect{area_.right() - 5, track.y, 3.5, track.h}, 1.75,
+                     t.text_tertiary.with_alpha(active_drag ? 0.14 : 0.08));
+      p.fill_rounded(thumb, 1.75, t.text_tertiary.with_alpha(active_drag ? 0.68 : 0.40));
     }
   } else {
     // Plots 面板：工具条 + 当前图信息 + 自适应/缩放图预览。

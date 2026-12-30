@@ -1728,6 +1728,64 @@ void test_search_view_editing() {
   grouped.key(key(ui::Key::Down));
   grouped.key(key(ui::Key::Down));
   check(grouped.selected_hit() == 1, "方向键只在命中行间移动并跳过文件分组头");
+
+  // 搜索中显示停止按钮，点击返回 -7；停止后显示已停止状态，新结果清除该状态。
+  ui::SearchView stopping;
+  stopping.set_metrics(8, 16, 20, 14);
+  stopping.resize({0, 0, 400, 420});
+  stopping.set_visible(true);
+  stopping.set_focus(true);
+  stopping.text("slow");
+  stopping.set_searching("slow");
+  RecordingPainter stop_painter;
+  stopping.draw(stop_painter, theme);
+  const auto stop_has = [](const RecordingPainter& q, std::string_view needle) {
+    return std::any_of(q.texts.begin(), q.texts.end(), [&](const std::string& text) {
+      return text.find(needle) != std::string::npos;
+    });
+  };
+  check(stop_has(stop_painter, "正在搜索") && stop_has(stop_painter, "停止"),
+        "搜索进行中显示搜索状态与停止按钮");
+  const ui::Rect stop = stopping.stop_button_rect();
+  check(stopping.mouse_down(stop.x + stop.w / 2.0, stop.y + stop.h / 2.0) == -7,
+        "点击搜索停止按钮返回停止请求");
+  stopping.set_search_cancelled("slow");
+  check(!stopping.searching() && stopping.stopped(), "停止搜索后退出搜索中状态");
+  RecordingPainter stopped_painter;
+  stopping.draw(stopped_painter, theme);
+  check(stop_has(stopped_painter, "已停止搜索"), "停止后显示已停止搜索提示");
+  stopping.set_results(grouped_hits, "slow");
+  check(!stopping.stopped(), "重新拿到搜索结果后清除停止状态");
+}
+
+void test_terminal_scrollbar_drag() {
+  ui::Terminal term(256 * 1024);
+  const ui::Theme theme = ui::resolve_theme("Quanta Light");
+  term.set_metrics(8, 16, 20, 15);
+  term.resize({0, 0, 500, 240});
+  term.set_visible(true);
+  std::string out;
+  for (int i = 0; i < 200; ++i) out += "line " + std::to_string(i) + "\r\n";
+  term.feed(out);
+  RecordingPainter p;
+  term.draw(p, theme);
+  term.scroll(250, 100, -10.0, false);
+  const size_t off_before = term.scroll_offset();
+  check(off_before > 0, "终端的 IPython 控制台滚轮上滚进入回滚位置");
+  term.draw(p, theme);
+  check(term.mouse_down_ex(497, 80, false, false, false, 1) && term.dragging_scrollbar(),
+        "终端右侧回滚滚动条支持按下开始拖拽");
+  term.mouse_move(497, 230);
+  term.mouse_up();
+  check(term.scroll_offset() > off_before, "向下拖动终端滚动条移动到较新历史");
+  check(!term.dragging_scrollbar(), "释放鼠标后结束终端滚动条拖拽");
+  term.scroll(250, 100, -10.0, false);
+  const size_t off_back = term.scroll_offset();
+  check(off_back > 0, "再次上滚显示终端回滚滚动条");
+  term.mouse_down_ex(497, 200, false, false, false, 1);
+  term.mouse_move(497, 2);
+  term.mouse_up();
+  check(term.scroll_offset() == 0, "拖动终端滚动条到顶部回到最早历史");
 }
 
 void test_editor_goto_match_centered() {
@@ -5316,6 +5374,7 @@ int main() {
   test_problems_filter_and_scroll_stability();
   test_problems_selection_and_list_key();
   test_search_view_editing();
+  test_terminal_scrollbar_drag();
   test_editor_goto_match_centered();
   test_editor_unicode_word_selection();
   test_editor_word_delete_cjk();

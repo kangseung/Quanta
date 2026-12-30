@@ -634,6 +634,18 @@ bool Terminal::mouse_down(double x, double y, bool shift) {
 
 bool Terminal::mouse_down_ex(double x, double y, bool shift, bool ctrl, bool alt, int button) {
   if (!visible_ || !rect_contains(area_, x, y)) return false;
+  {
+    Rect track, thumb;
+    if (scrollbar_geometry(&track, &thumb) && x >= track.x && x < area_.right() &&
+        y >= track.y && y < track.bottom()) {
+      sb_dragging_ = true;
+      sb_grab_ =
+          (y >= thumb.y && y < thumb.bottom()) ? (y - thumb.y) / std::max(1.0, thumb.h) : 0.5;
+      scrollbar_drag_to(y);
+      ++ui_rev_;
+      return true;
+    }
+  }
   if (search_open_) {
     const Rect box = search_box_rect();
     if (rect_contains(box, x, y)) {
@@ -709,6 +721,10 @@ bool Terminal::mouse_down_ex(double x, double y, bool shift, bool ctrl, bool alt
 }
 
 void Terminal::mouse_move(double x, double y) {
+  if (sb_dragging_) {
+    scrollbar_drag_to(y);
+    return;
+  }
   if (search_dragging_) {
     search_cursor_ = search_offset_at(x);
     ++ui_rev_;
@@ -745,6 +761,11 @@ void Terminal::mouse_move(double x, double y) {
 }
 
 void Terminal::mouse_up() {
+  if (sb_dragging_) {
+    sb_dragging_ = false;
+    ++ui_rev_;
+    return;
+  }
   const bool had_sel_or_drag = selecting_ || mouse_captured_ || search_dragging_;
   if (mouse_captured_) {
     core::VtMouseInput mi{};
@@ -965,6 +986,43 @@ bool Terminal::draw_incremental(Painter& p, const Theme& t, Rect& damage_out) {
                          prev_had_scrollbar_ || theme_changed || !same_rect(prev_area_, area_) ||
                          !inline_images_.empty();
   return draw_impl(p, t, need_full, damage_out);
+}
+
+bool Terminal::scrollbar_geometry(Rect* track_out, Rect* thumb_out) const {
+  size_t total = 0, off = 0, len = 0;
+  vt_.scrollbar(total, off, len);
+  const bool has_sb = total > len && len > 0 && (off + len < total || sb_dragging_);
+  if (!has_sb) return false;
+  const Rect body = effective_body();
+  if (body.empty()) return false;
+  const double track_y = body.y + 4.0;
+  const double track_h = std::max(10.0, body.h - 8.0);
+  const double thumb_h =
+      std::clamp(track_h * (static_cast<double>(len) / static_cast<double>(total)), 18.0,
+                 track_h);
+  const double frac = static_cast<double>(off) / std::max<size_t>(1, total - len);
+  const Rect track{area_.right() - 12.0, track_y, 12.0, track_h};
+  const Rect thumb{area_.right() - 6.0, track_y + (track_h - thumb_h) * frac, 3.5, thumb_h};
+  if (track_out) *track_out = track;
+  if (thumb_out) *thumb_out = thumb;
+  return true;
+}
+
+void Terminal::scrollbar_drag_to(double y) {
+  size_t total = 0, off = 0, len = 0;
+  vt_.scrollbar(total, off, len);
+  if (total <= len || len == 0) return;
+  Rect track, thumb;
+  if (!scrollbar_geometry(&track, &thumb)) return;
+  const double span = std::max(1.0, track.h - thumb.h);
+  const double frac =
+      std::clamp((y - track.y - sb_grab_ * thumb.h) / span, 0.0, 1.0);
+  const size_t target = static_cast<size_t>(
+      std::llround(frac * static_cast<double>(total - len)));
+  if (target != off) {
+    vt_.scroll_to_row(target);
+    ++ui_rev_;
+  }
 }
 
 bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damage_out) {
@@ -1355,17 +1413,13 @@ bool Terminal::draw_impl(Painter& p, const Theme& t, bool force_all, Rect& damag
     }
     p.restore();
   }
-  // 回滚滚动条指示（仅当处于历史回滚位置或存在较多历史行时显示）。
-  const bool has_sb = sb_total > sb_len && sb_len > 0 && sb_off + sb_len < sb_total;
-  if (has_sb && !body_clip.empty()) {
-    const double track_h = std::max(10.0, body_clip.h - 8);
-    const double thumb_h =
-        std::clamp(track_h * (static_cast<double>(sb_len) / sb_total), 18.0, track_h);
-    const double frac = static_cast<double>(sb_off) / std::max<size_t>(1, sb_total - sb_len);
-    const double thumb_y = body_clip.y + 4 + (track_h - thumb_h) * frac;
+  // 回滚滚动条（仅当处于历史回滚位置或正在拖拽时显示），支持鼠标按住拖拽。
+  Rect sb_track, sb_thumb;
+  const bool has_sb = scrollbar_geometry(&sb_track, &sb_thumb);
+  if (has_sb) {
     Color tc = t.text_secondary;
-    tc.a = 0.45;
-    p.fill_rounded(Rect{area_.right() - 6, thumb_y, 3.5, thumb_h}, 1.75, tc);
+    tc.a = sb_dragging_ ? 0.72f : 0.45f;
+    p.fill_rounded(sb_thumb, 1.75, tc);
   }
   prev_had_scrollbar_ = has_sb;
 

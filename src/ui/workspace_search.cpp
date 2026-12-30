@@ -240,34 +240,50 @@ void Workspace::start_search(SearchTarget target, const std::string& query) {
   // 避免远端工作区每次搜索都在 UI 线程做同步读文件 RPC。
   std::vector<std::string> excludes = search_view_.exclude_globs();
   std::vector<std::string> includes = search_view_.include_globs();
-  if (!search_thread_.joinable()) search_thread_ = std::thread(&Workspace::search_worker, this);
-  {
-    std::lock_guard<std::mutex> lock(search_mu_);
-    // 队列只保留最新请求；连续输入时绝不在 UI 线程 join 旧 IO。
-    search_request_ = SearchRequest{generation, target, query,
-                                    std::move(roots),   std::move(excludes), std::move(includes),
-                                    std::move(documents), search_view_.options(), preview_bytes};
-    search_ready_ = false;
+  search_ready_.store(false);
+  // 回收已经结束的旧搜索线程；仍在跑且已取消的旧任务不在这里等待，新搜索立即独立启动。
+  for (auto it = search_tasks_.begin(); it != search_tasks_.end();) {
+    if (it->done && it->done->load()) {
+      if (it->thread.joinable()) it->thread.join();
+      it = search_tasks_.erase(it);
+    } else {
+      ++it;
+    }
   }
-  search_cv_.notify_one();
+  auto done = std::make_shared<std::atomic<bool>>(false);
+  SearchTask task;
+  task.done = done;
+  task.thread = std::thread([this,
+                             request = SearchRequest{generation, target, query,
+                                                     std::move(roots),   std::move(excludes),
+                                                     std::move(includes), std::move(documents),
+                                                     search_view_.options(), preview_bytes},
+                             done]() mutable {
+    run_search(std::move(request));
+    done->store(true);
+  });
+  search_tasks_.push_back(std::move(task));
 }
 
 
-void Workspace::search_worker() {
-  std::unique_lock<std::mutex> lock(search_mu_);
-  while (true) {
-    search_cv_.wait(lock, [this] { return search_stop_ || search_request_.has_value(); });
-    if (search_stop_) return;
-    SearchRequest request = std::move(search_request_.value());
-    search_request_.reset();
-    lock.unlock();
+void Workspace::cancel_sidebar_search() {
+  ++search_generation_;
+  search_ready_.store(false);
+  {
+    std::lock_guard<std::mutex> lock(search_mu_);
+    search_completion_ = SearchCompletion{};
+  }
+  search_view_.set_search_cancelled(search_view_.query());
+}
 
+
+void Workspace::run_search(SearchRequest request) {
+  {
     const uint64_t generation = request.generation;
-    const auto cancelled = [this, generation] { return search_generation_ != generation; };
-    if (cancelled()) {
-      lock.lock();
-      continue;
-    }
+    const auto cancelled = [this, generation] {
+      return search_generation_.load() != generation;
+    };
+    if (cancelled()) return;
     std::vector<std::string> excludes = search_excludes_for(request.roots);
     for (const std::string& glob : request.excludes) excludes.push_back(glob);
     core::SearchResult result;
@@ -322,14 +338,19 @@ void Workspace::search_worker() {
       }
     }
     if (!result.cancelled && !cancelled()) {
-      lock.lock();
-      search_completion_ =
-          SearchCompletion{generation, request.target, request.query, std::move(result)};
-      search_ready_ = true;
-      lock.unlock();
-      if (on_async_wake) on_async_wake();
+      bool published = false;
+      {
+        std::lock_guard<std::mutex> lock(search_mu_);
+        // 拿到锁后再次核对代次：并发旧任务不能覆盖已启动新搜索的结果槽位。
+        if (search_generation_.load() == generation) {
+          search_completion_ =
+              SearchCompletion{generation, request.target, request.query, std::move(result)};
+          search_ready_.store(true, std::memory_order_release);
+          published = true;
+        }
+      }
+      if (published && on_async_wake) on_async_wake();
     }
-    lock.lock();
   }
 }
 
@@ -338,6 +359,7 @@ void Workspace::run_sidebar_search() {
   const std::string query = search_view_.query();
   if (query.empty()) {
     ++search_generation_;
+    search_ready_.store(false);
     search_view_.clear_results();
     return;
   }

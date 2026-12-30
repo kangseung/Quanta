@@ -292,6 +292,8 @@ void SearchView::set_results(std::vector<Hit> hits, std::string note, bool trunc
   result_query_ = note_;
   error_ = std::move(error);
   searching_ = false;
+  stopped_ = false;
+  hot_stop_ = false;
   truncated_ = truncated;
   collapsed_paths_.clear();
   rows_dirty_ = true;
@@ -308,6 +310,8 @@ void SearchView::set_searching(std::string note) {
   result_query_.clear();
   error_.clear();
   searching_ = true;
+  stopped_ = false;
+  hot_stop_ = false;
   truncated_ = false;
   groups_.clear();
   rows_.clear();
@@ -327,6 +331,8 @@ void SearchView::clear_results() {
   result_query_.clear();
   error_.clear();
   searching_ = false;
+  stopped_ = false;
+  hot_stop_ = false;
   truncated_ = false;
   groups_.clear();
   rows_.clear();
@@ -365,6 +371,32 @@ Rect SearchView::replace_all_button_rect() const {
   const Rect query{area_.x + 12, area_.y + header_h() + 10, std::max(40.0, area_.w - 24),
                    input_h()};
   return Rect{query.right() - 76.0, query.bottom() + 6, 76.0, input_h()};
+}
+
+Rect SearchView::stop_button_rect() const {
+  const double list_top = option_rect(0).bottom() + 10;
+  return Rect{area_.right() - 12.0 - 56.0, list_top + 2.0, 56.0, lh_ + 6.0};
+}
+
+void SearchView::set_search_cancelled(std::string note) {
+  hits_.clear();
+  note_ = std::move(note);
+  result_query_.clear();
+  error_.clear();
+  searching_ = false;
+  stopped_ = true;
+  hot_stop_ = false;
+  truncated_ = false;
+  groups_.clear();
+  rows_.clear();
+  row_tops_.clear();
+  collapsed_paths_.clear();
+  content_h_ = 0.0;
+  rows_dirty_ = true;
+  scroll_.reset(0);
+  selected_ = -1;
+  hot_ = -1;
+  ++ui_rev_;
 }
 
 Rect SearchView::input_rect() const { return field_rect(Field::Query); }
@@ -572,10 +604,22 @@ void SearchView::draw(Painter& p, const Theme& t) {
            elide(p, "排除还会叠加 search.exclude", text_avail), t.text_tertiary);
   } else if (hits_.empty()) {
     const std::string msg = !error_.empty() ? "正则错误：" + error_
-                            : searching_ ? "正在搜索：" + note_
-                            : note_.empty() ? "回车开始搜索" : "没有匹配：" + note_;
-    p.text(area_.x + 12, list_top + lh, elide(p, msg, text_avail),
-           error_.empty() ? t.text_tertiary : t.syntax_error);
+                            : searching_      ? "正在搜索：" + note_
+                            : stopped_        ? "已停止搜索：" + note_
+                            : note_.empty()   ? "回车开始搜索"
+                                              : "没有匹配：" + note_;
+    double msg_avail = text_avail;
+    if (searching_ && error_.empty()) {
+      const Rect stop = stop_button_rect();
+      p.fill_rounded(stop, 5, hot_stop_ ? ui_hover(t) : t.elevated);
+      p.frame_rounded(stop, 5, t.border, 1);
+      const std::string label = "停止";
+      p.text(stop.x + (stop.w - p.text_width(label)) / 2.0,
+             stop.y + (stop.h - lh) / 2.0 + asc, label, t.text_primary);
+      msg_avail = std::max(20.0, stop.x - 8.0 - (area_.x + 12.0));
+    }
+    p.text(area_.x + 12, list_top + lh, elide(p, msg, msg_avail),
+           error_.empty() ? (searching_ ? t.text_secondary : t.text_tertiary) : t.syntax_error);
   } else {
     const std::string head = truncated_
                                  ? "前 " + std::to_string(hits_.size()) + " 条（已达显示上限）"
@@ -735,6 +779,13 @@ int SearchView::mouse_down(double x, double y, bool shift, bool double_click) {
     set_focus(true);
     return -3;
   }
+  if (searching_ && error_.empty()) {
+    const Rect stop = stop_button_rect();
+    if (x >= stop.x && x < stop.right() && y >= stop.y && y < stop.bottom()) {
+      set_focus(true);
+      return -7;
+    }
+  }
   Field field = Field::Query;
   if (field_at(x, y, field)) {
     field_ = field;
@@ -776,6 +827,7 @@ void SearchView::mouse_move(double x, double y) {
   const int prev_hot = hot_;
   const bool prev_replace_one = hot_replace_one_;
   const bool prev_replace_all = hot_replace_all_;
+  const bool prev_stop = hot_stop_;
   if (focus_ && dragging_) {
     move_cursor(edit(field_), offset_at(field_, x), true);
     ++ui_rev_;
@@ -785,6 +837,7 @@ void SearchView::mouse_move(double x, double y) {
   };
   hot_replace_one_ = in_rect(replace_one_button_rect());
   hot_replace_all_ = in_rect(replace_all_button_rect());
+  hot_stop_ = searching_ && error_.empty() && in_rect(stop_button_rect());
   hot_option_ = -1;
   for (int i = 0; i < 4; ++i) {
     const Rect opt = option_rect(i);
@@ -803,7 +856,7 @@ void SearchView::mouse_move(double x, double y) {
     }
   }
   if (hot_option_ != prev_opt || hot_ != prev_hot || hot_replace_one_ != prev_replace_one ||
-      hot_replace_all_ != prev_replace_all)
+      hot_replace_all_ != prev_replace_all || hot_stop_ != prev_stop)
     ++ui_rev_;
 }
 

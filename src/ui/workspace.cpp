@@ -1969,6 +1969,8 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       replace_in_sidebar();
     else if (hit == -5)
       replace_one_in_sidebar();
+    else if (hit == -7)
+      cancel_sidebar_search();
     else if (hit >= 0 && double_click)
       open_search_hit(hit);
     return;
@@ -2974,6 +2976,7 @@ void Workspace::cancel_drags() {
   debug_toolbar_drag_ = false;
   md_scroll_drag_ = false;
   if (ipython_term_) ipython_term_->mouse_up();
+  data_panel_.mouse_up();
   panel_.mouse_up();
   debug_out_.mouse_up();
   ed_scroll_drag_ = false;
@@ -2999,7 +3002,8 @@ void Workspace::mouse_up(double x, double y) {
       !find_.active() && !dialog_.active() && !search_view_.focus() &&
       !problems_view_.filter_focus() && !ipython_selecting_ && !panel_.selecting() &&
       !panel_.dragging_scrollbar() && !debug_out_.selecting() &&
-      !debug_out_.dragging_scrollbar() && !debug_toolbar_drag_ && term_select_ < 0 &&
+      !debug_out_.dragging_scrollbar() && !data_panel_.scrollbar_dragging() &&
+      !debug_toolbar_drag_ && term_select_ < 0 &&
       tab_drag_ < 0 && !split_drag_ && !ipython_drag_ && !panel_drag_ && !side_drag_ &&
       !tree_drag_;
   if (plain_editor_up) {
@@ -3033,6 +3037,7 @@ void Workspace::mouse_up(double x, double y) {
     dialog_.mouse_up();
     return;
   }
+  data_panel_.mouse_up();
   // 正在拖侧栏/面板/分屏时先让拖拽收尾，搜索框焦点不能把 mouse_up 吞掉。
   if (search_view_.visible() && search_view_.focus() && !side_drag_ && !panel_drag_ &&
       !split_drag_ && !ed_scroll_drag_) {
@@ -3488,6 +3493,10 @@ FocusTarget* Workspace::focus_target_for(FocusArea target) {
           [this] { search_view_.set_focus(false); },
           [this](const KeyEvent& ev) {
             if (ev.key == Key::Escape) {
+              if (search_view_.searching()) {
+                cancel_sidebar_search();
+                return true;
+              }
               side_tab_ = SideTab::Explorer;
               set_focus(FocusArea::Editor);
               layout_views();
