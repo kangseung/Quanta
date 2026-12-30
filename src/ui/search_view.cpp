@@ -230,15 +230,25 @@ bool SearchView::key(const KeyEvent& ev) {
     case Key::Down:
     case Key::PageUp:
     case Key::PageDown: {
-      // 搜索框仍有输入焦点时也不能把方向键漏给后台编辑器。
+      // 搜索框仍有输入焦点时也不能把方向键漏给后台编辑器；方向键只跨命中行（跳过文件头）。
       if (hits_.empty()) return true;
-      const int last = static_cast<int>(hits_.size()) - 1;
+      if (rows_dirty_) rebuild_rows();
+      std::vector<int> order;
+      order.reserve(hits_.size());
+      for (const DisplayRow& row : rows_)
+        if (row.hit >= 0) order.push_back(row.hit);
+      if (order.empty()) return true;
       const int step = (ev.key == Key::PageUp || ev.key == Key::PageDown) ? visible_results() : 1;
       const int direction = (ev.key == Key::Up || ev.key == Key::PageUp) ? -1 : 1;
-      if (selected_ < 0)
-        selected_ = direction < 0 ? last : 0;
-      else
-        selected_ = std::clamp(selected_ + direction * step, 0, last);
+      int pos = -1;
+      for (int i = 0; i < static_cast<int>(order.size()); ++i)
+        if (order[static_cast<size_t>(i)] == selected_) pos = i;
+      if (pos < 0) {
+        selected_ = direction < 0 ? order.back() : order.front();
+      } else {
+        pos = std::clamp(pos + direction * step, 0, static_cast<int>(order.size()) - 1);
+        selected_ = order[static_cast<size_t>(pos)];
+      }
       ensure_selected_visible();
       return true;
     }
@@ -283,6 +293,9 @@ void SearchView::set_results(std::vector<Hit> hits, std::string note, bool trunc
   error_ = std::move(error);
   searching_ = false;
   truncated_ = truncated;
+  collapsed_paths_.clear();
+  rows_dirty_ = true;
+  rebuild_rows();
   scroll_.reset(0);
   selected_ = -1;
   hot_ = -1;
@@ -296,6 +309,12 @@ void SearchView::set_searching(std::string note) {
   error_.clear();
   searching_ = true;
   truncated_ = false;
+  groups_.clear();
+  rows_.clear();
+  row_tops_.clear();
+  collapsed_paths_.clear();
+  content_h_ = 0.0;
+  rows_dirty_ = true;
   scroll_.reset(0);
   selected_ = -1;
   hot_ = -1;
@@ -309,8 +328,15 @@ void SearchView::clear_results() {
   error_.clear();
   searching_ = false;
   truncated_ = false;
+  groups_.clear();
+  rows_.clear();
+  row_tops_.clear();
+  collapsed_paths_.clear();
+  content_h_ = 0.0;
+  rows_dirty_ = true;
   scroll_.reset(0);
   selected_ = -1;
+  hot_ = -1;
   ++ui_rev_;
 }
 
@@ -363,17 +389,85 @@ void SearchView::toggle_preserve_case() {
   options_changed_ = true;
 }
 
+void SearchView::rebuild_rows() {
+  groups_.clear();
+  rows_.clear();
+  row_tops_.clear();
+  std::unordered_map<std::string, int> by_path;
+  for (int i = 0; i < static_cast<int>(hits_.size()); ++i) {
+    const Hit& h = hits_[static_cast<size_t>(i)];
+    auto it = by_path.find(h.path);
+    int g = 0;
+    if (it == by_path.end()) {
+      g = static_cast<int>(groups_.size());
+      by_path.emplace(h.path, g);
+      Group group;
+      group.path = h.path;
+      group.rel = h.rel.empty() ? h.path : h.rel;
+      groups_.push_back(std::move(group));
+    } else {
+      g = it->second;
+    }
+    groups_[static_cast<size_t>(g)].hit_indices.push_back(i);
+  }
+  double y = 0.0;
+  for (int g = 0; g < static_cast<int>(groups_.size()); ++g) {
+    DisplayRow header;
+    header.group = g;
+    header.hit = -1;
+    row_tops_.push_back(y);
+    rows_.push_back(header);
+    y += header_row_h();
+    const Group& group = groups_[static_cast<size_t>(g)];
+    if (group_collapsed(group.path)) continue;
+    for (int hit : group.hit_indices) {
+      DisplayRow row;
+      row.group = g;
+      row.hit = hit;
+      row_tops_.push_back(y);
+      rows_.push_back(row);
+      y += row_h();
+    }
+  }
+  row_tops_.push_back(y);
+  content_h_ = y;
+  rows_dirty_ = false;
+}
+
+int SearchView::row_at(double content_y) const {
+  if (rows_.empty() || content_y < 0.0 || content_y >= content_h_) return -1;
+  auto it = std::upper_bound(row_tops_.begin(), row_tops_.end(), content_y);
+  const int row = static_cast<int>(it - row_tops_.begin()) - 1;
+  if (row < 0 || row >= static_cast<int>(rows_.size())) return -1;
+  return row;
+}
+
 int SearchView::visible_results() const {
-  const double list_top = option_rect(0).bottom() + 10;
-  const double body = area_.bottom() - (list_top + lh_ + 6);
-  return std::max(1, static_cast<int>(body / row_h()));
+  return std::max(1, static_cast<int>(body_height() / row_h()));
 }
 
 void SearchView::ensure_selected_visible() {
-  if (selected_ < 0) return;
-  const double body = area_.bottom() - (option_rect(0).bottom() + 10 + lh_ + 6);
-  scroll_.ensure_visible(selected_, static_cast<int>(hits_.size()),
-                         std::max(1.0, body / row_h()));
+  if (rows_dirty_) rebuild_rows();
+  if (selected_ < 0 || rows_.empty()) return;
+  int row = -1;
+  for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+    if (rows_[static_cast<size_t>(i)].hit == selected_) {
+      row = i;
+      break;
+    }
+  }
+  if (row < 0) return;
+  const double body = body_height();
+  if (body <= 0.0) return;
+  const double top = row_tops_[static_cast<size_t>(row)];
+  const double bottom = row_tops_[static_cast<size_t>(row) + 1];
+  double target = scroll_.pos;
+  if (top < target) {
+    target = top;
+  } else if (bottom > target + body) {
+    target = bottom - body;
+  }
+  scroll_.scroll_to_range(target, max_scroll_px());
 }
 
 void SearchView::draw_field(Painter& p, const Theme& t, Field field, const char* placeholder,
@@ -488,49 +582,74 @@ void SearchView::draw(Painter& p, const Theme& t) {
                                  : std::to_string(hits_.size()) + " 条结果";
     p.text(area_.x + 12, list_top + asc, elide(p, head, area_.w - 24), t.text_secondary);
 
-    const double body = std::max(0.0, area_.bottom() - (list_top + lh + 6));
-    const double vis_rows = std::max(1.0, body / row_h());
-    const int n_hits = static_cast<int>(hits_.size());
-    scroll_.clamp(n_hits, vis_rows);
+    if (rows_dirty_) rebuild_rows();
+    const double body_top_y = list_top + lh + 6;
+    const double body = std::max(0.0, area_.bottom() - body_top_y);
+    scroll_.clamp_range(std::max(0.0, content_h_ - body));
 
     p.save();
-    p.clip(Rect{area_.x, list_top + lh + 6, area_.w, body});
+    p.clip(Rect{area_.x, body_top_y, area_.w, body});
     scroll_.step_frame();
-    const int first = scroll_.draw_first_row(n_hits);
-    const int end = scroll_.draw_end_row(n_hits, vis_rows);
-    double y = list_top + lh + 6 - scroll_.draw_frac_y(row_h(), p.pixel_scale());
-    for (int i = first; i < end; ++i) {
-      if (i == selected_)
-        p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
-                       ui_active_row(t));
-      else if (i == hot_)
-        p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), row_h() - 2}, 5,
-                       ui_hover(t));
-      const Hit& h = hits_[static_cast<size_t>(i)];
-      const std::string loc = elide(p, h.rel + ":" + std::to_string(h.line), area_.w - 24);
-      p.text(area_.x + 12, y + asc, loc, t.text_primary);
-      if (row_h() > lh + 2) {
-        UiFontScope mono(p, false);
-        const std::string shown = elide(p, h.text, area_.w - 24 - 4);
-        const double baseline = y + lh + asc - 2;
-        if (h.length == 0 || h.preview_col == std::string::npos ||
-            h.preview_col > shown.size() || h.length > shown.size() - h.preview_col) {
-          p.text(area_.x + 12, baseline, shown, t.text_secondary);
-        } else {
-          const std::string_view prefix(shown.data(), h.preview_col);
-          const std::string_view m(shown.data() + h.preview_col, h.length);
-          const std::string_view suffix(shown.data() + h.preview_col + h.length,
-                                        shown.size() - h.preview_col - h.length);
-          double x = area_.x + 12;
-          p.text(x, baseline, prefix, t.text_secondary);
-          x += p.text_width(prefix);
-          p.fill({x, y + lh - 1, p.text_width(m), lh + 1}, t.selection);
-          p.text(x, baseline, m, t.accent);
-          x += p.text_width(m);
-          p.text(x, baseline, suffix, t.text_secondary);
+    const double scroll_px = scroll_.draw_px(p.pixel_scale());
+    int first = row_at(scroll_px);
+    if (first < 0 && !rows_.empty()) first = 0;
+    for (int i = first; i < static_cast<int>(rows_.size()); ++i) {
+      const double y = body_top_y + row_tops_[static_cast<size_t>(i)] - scroll_px;
+      const double rh = row_height(rows_[static_cast<size_t>(i)]);
+      if (y >= body_top_y + body) break;
+      if (y + rh <= body_top_y) continue;
+      const DisplayRow& row = rows_[static_cast<size_t>(i)];
+      if (row.hit < 0) {
+        const Group& g = groups_[static_cast<size_t>(row.group)];
+        if (i == hot_)
+          p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), rh - 2}, 5,
+                         ui_hover(t));
+        const bool collapsed = group_collapsed(g.path);
+        const std::string arrow = collapsed ? "\u25b8" : "\u25be";
+        const double base = y + (rh - lh) / 2.0 + asc;
+        double x = area_.x + 10;
+        p.text(x, base, arrow, t.text_secondary);
+        x += p.text_width(arrow) + 4;
+        const std::string count = std::to_string(g.hit_indices.size()) + " 处";
+        const double count_w = p.text_width(count);
+        const double avail = std::max(10.0, area_.right() - 10 - count_w - 6 - x);
+        p.text(x, base, elide(p, g.rel, avail), t.text_primary);
+        p.text(area_.right() - 10 - count_w, base, count, t.text_secondary);
+      } else {
+        const int hit_index = row.hit;
+        if (hit_index == selected_)
+          p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), rh - 2}, 5,
+                         ui_active_row(t));
+        else if (i == hot_)
+          p.fill_rounded(Rect{area_.x + 4, y + 1, std::max(0.0, area_.w - 9), rh - 2}, 5,
+                         ui_hover(t));
+        const Hit& h = hits_[static_cast<size_t>(hit_index)];
+        const double x0 = area_.x + 12 + 18.0;
+        const double avail = std::max(20.0, area_.right() - 12 - x0);
+        const std::string loc = "行 " + std::to_string(h.line);
+        p.text(x0, y + asc, elide(p, loc, avail), t.text_secondary);
+        if (row_h() > lh + 2) {
+          UiFontScope mono(p, false);
+          const std::string shown = elide(p, h.text, avail);
+          const double baseline = y + lh + asc - 2;
+          if (h.length == 0 || h.preview_col == std::string::npos ||
+              h.preview_col > shown.size() || h.length > shown.size() - h.preview_col) {
+            p.text(x0, baseline, shown, t.text_secondary);
+          } else {
+            const std::string_view prefix(shown.data(), h.preview_col);
+            const std::string_view m(shown.data() + h.preview_col, h.length);
+            const std::string_view suffix(shown.data() + h.preview_col + h.length,
+                                          shown.size() - h.preview_col - h.length);
+            double x = x0;
+            p.text(x, baseline, prefix, t.text_secondary);
+            x += p.text_width(prefix);
+            p.fill({x, y + lh - 1, p.text_width(m), lh + 1}, t.selection);
+            p.text(x, baseline, m, t.accent);
+            x += p.text_width(m);
+            p.text(x, baseline, suffix, t.text_secondary);
+          }
         }
       }
-      y += row_h();
     }
     p.restore();
   }
@@ -584,7 +703,8 @@ size_t SearchView::offset_at(Field field, double x) const {
   return e.text.size();
 }
 
-int SearchView::mouse_down(double x, double y, bool shift) {
+int SearchView::mouse_down(double x, double y, bool shift, bool double_click) {
+  (void)double_click;
   if (!visible_) return -1;
   ++ui_rev_;
   dragging_ = false;
@@ -624,12 +744,30 @@ int SearchView::mouse_down(double x, double y, bool shift) {
     return -2;
   }
   set_focus(false);
-  const double top = option_rect(0).bottom() + 16 + lh_;
-  if (y < top) return -1;
-  const int idx = scroll_.hit_row(y - top, row_h(), static_cast<int>(hits_.size()));
-  if (idx < 0) return -1;
-  selected_ = idx;
-  return idx;
+  if (rows_dirty_) rebuild_rows();
+  const double top = body_top();
+  if (y < top || rows_.empty()) return -1;
+  const double content_y = y - top + scroll_.draw_pos();
+  const int row = row_at(content_y);
+  if (row < 0) return -1;
+  const DisplayRow& dr = rows_[static_cast<size_t>(row)];
+  if (dr.hit < 0) {
+    const Group& g = groups_[static_cast<size_t>(dr.group)];
+    if (group_collapsed(g.path)) {
+      collapsed_paths_.erase(g.path);
+    } else {
+      collapsed_paths_.insert(g.path);
+      for (int h : g.hit_indices)
+        if (selected_ == h) selected_ = -1;
+    }
+    hot_ = -1;
+    rebuild_rows();
+    scroll_.clamp_range(max_scroll_px());
+    return -6;
+  }
+  selected_ = dr.hit;
+  hot_ = row;
+  return selected_;
 }
 
 void SearchView::mouse_move(double x, double y) {
@@ -656,9 +794,13 @@ void SearchView::mouse_move(double x, double y) {
     }
   }
   hot_ = -1;
-  const double top = option_rect(0).bottom() + 16 + lh_;
-  if (x >= area_.x && x < area_.right() && y >= top && y < area_.bottom()) {
-    hot_ = scroll_.hit_row(y - top, row_h(), static_cast<int>(hits_.size()));
+  if (x >= area_.x && x < area_.right() && !rows_.empty()) {
+    if (rows_dirty_) rebuild_rows();
+    const double top = body_top();
+    if (y >= top && y < area_.bottom()) {
+      const double content_y = y - top + scroll_.draw_pos();
+      hot_ = row_at(content_y);
+    }
   }
   if (hot_option_ != prev_opt || hot_ != prev_hot || hot_replace_one_ != prev_replace_one ||
       hot_replace_all_ != prev_replace_all)
@@ -679,9 +821,8 @@ void SearchView::select_hit(int index) {
 }
 
 void SearchView::scroll(double rows) {
-  const double body = area_.bottom() - (option_rect(0).bottom() + 16 + lh_);
-  scroll_.wheel_by_rows(rows, lh_, row_h(), static_cast<int>(hits_.size()),
-                        std::max(1.0, body / row_h()));
+  if (rows_dirty_) rebuild_rows();
+  scroll_.wheel_by_px(rows, lh_, max_scroll_px());
 }
 
 }  // namespace ui

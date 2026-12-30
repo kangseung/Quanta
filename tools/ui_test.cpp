@@ -1649,7 +1649,7 @@ void test_search_view_editing() {
 
   ui::SearchView highlight;
   highlight.set_metrics(8, 16, 20, 14);
-  highlight.resize({0, 0, 400, 200});
+  highlight.resize({0, 0, 400, 420});
   highlight.set_visible(true);
   highlight.set_focus(true);
   highlight.text("target");
@@ -1667,6 +1667,93 @@ void test_search_view_editing() {
       accent_match = true;
   }
   check(accent_match, "搜索结果按预览列号只高亮对应命中片段");
+
+  // 按文件分组：文件头显示命中数，命中行缩进在文件下，点文件头可折叠/展开。
+  ui::SearchView grouped;
+  grouped.set_metrics(8, 16, 20, 14);
+  grouped.resize({0, 0, 400, 420});
+  grouped.set_visible(true);
+  grouped.set_focus(true);
+  grouped.text("target");
+  std::vector<ui::SearchView::Hit> grouped_hits = {
+      {"a.cpp", "a.cpp", 2, 4, "alpha target one", 6, 7, "target", {}},
+      {"a.cpp", "a.cpp", 9, 4, "beta target two", 5, 8, "target", {}},
+      {"b.cpp", "b.cpp", 1, 0, "target first", 0, 6, "target", {}},
+  };
+  grouped.set_results(grouped_hits, "target");
+  RecordingPainter gp;
+  grouped.draw(gp, theme);
+  auto has_in = [](const RecordingPainter& q, std::string_view needle) {
+    return std::any_of(q.texts.begin(), q.texts.end(), [&](const std::string& text) {
+      return text.find(needle) != std::string::npos;
+    });
+  };
+  auto find_text = [](const RecordingPainter& q, std::string_view exact, double& x, double& y) {
+    for (size_t i = 0; i < q.texts.size(); ++i) {
+      if (q.texts[i] == exact) {
+        x = q.text_xs[i];
+        y = q.text_ys[i];
+        return true;
+      }
+    }
+    return false;
+  };
+  check(has_in(gp, "a.cpp") && has_in(gp, "b.cpp") && has_in(gp, "2 处") &&
+            has_in(gp, "1 处") && has_in(gp, "行 2") && has_in(gp, "行 9") &&
+            has_in(gp, "行 1"),
+        "搜索结果按文件分组显示文件路径、命中数与缩进行的命中行");
+  double hx = 0;
+  double hy = 0;
+  check(find_text(gp, "a.cpp", hx, hy), "搜索结果可定位文件分组头");
+  check(grouped.mouse_down(hx + 2, hy - 5) == -6, "点击文件分组头折叠该文件");
+  RecordingPainter gp2;
+  grouped.draw(gp2, theme);
+  check(has_in(gp2, "a.cpp") && has_in(gp2, "b.cpp") && has_in(gp2, "行 1") &&
+            !has_in(gp2, "行 2") && !has_in(gp2, "行 9"),
+        "折叠后隐藏该文件命中行，其它文件仍展开");
+  double hx2 = 0;
+  double hy2 = 0;
+  check(find_text(gp2, "a.cpp", hx2, hy2) && grouped.mouse_down(hx2 + 2, hy2 - 5) == -6,
+        "再次点击文件分组头展开该文件命中");
+  RecordingPainter gp3;
+  grouped.draw(gp3, theme);
+  check(has_in(gp3, "行 2") && has_in(gp3, "行 9"), "展开后恢复该文件命中行");
+  double lx = 0;
+  double ly = 0;
+  check(find_text(gp3, "行 9", lx, ly) && grouped.mouse_down(lx + 2, ly - 5) == 1 &&
+            grouped.selected_hit() == 1,
+        "单击命中行只选中对应命中下标");
+  grouped.set_results(grouped_hits, "target");
+  grouped.set_focus(true);
+  grouped.key(key(ui::Key::Down));
+  grouped.key(key(ui::Key::Down));
+  check(grouped.selected_hit() == 1, "方向键只在命中行间移动并跳过文件分组头");
+}
+
+void test_editor_goto_match_centered() {
+  core::Document doc = core::Document::blank();
+  std::string body;
+  for (int i = 0; i < 150; ++i) {
+    if (i == 100)
+      body += "    int marker = needle_value;\n";
+    else
+      body += "int line_" + std::to_string(i) + " = 0;\n";
+  }
+  doc.insert(0, body);
+  const ui::Theme theme = ui::resolve_theme("Quanta Light");
+  ui::EditorView view(doc, theme);
+  view.set_metrics(8, 16, 20, 15);
+  view.resize(900, 520);
+  const size_t col = std::string("    int marker = ").size();
+  view.goto_match_centered(100, col, 12);
+  check(view.has_selection() && view.selection_text() == "needle_value",
+        "搜索命中跳转选中并高亮匹配文本");
+  RecordingPainter p;
+  view.draw(p);
+  double y = -1;
+  for (size_t i = 0; i < p.texts.size(); ++i)
+    if (p.texts[i].find("needle_value") != std::string::npos) y = p.text_ys[i];
+  check(y > 520 * 0.30 && y < 520 * 0.70, "搜索命中跳转将匹配行垂直居中");
 }
 
 void test_settings_editor_display_toggles() {
@@ -5229,6 +5316,7 @@ int main() {
   test_problems_filter_and_scroll_stability();
   test_problems_selection_and_list_key();
   test_search_view_editing();
+  test_editor_goto_match_centered();
   test_editor_unicode_word_selection();
   test_editor_word_delete_cjk();
   test_block_selection_cjk_visual_columns();

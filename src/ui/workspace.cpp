@@ -1961,7 +1961,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       sidebar_right_ ? (activity_hidden_ ? static_cast<double>(w_) : activity_left()) : editor_x_;
   const bool in_side = !zen_ && sidebar_open_ && y >= menu_h() && x >= side_min && x < side_max;
   if (in_side && search_view_.visible()) {
-    const int hit = search_view_.mouse_down(x, y, shift);
+    const int hit = search_view_.mouse_down(x, y, shift, double_click);
     if (search_view_.focus()) set_focus(FocusArea::SearchView);
     if (hit == -3)
       run_sidebar_search();
@@ -1969,7 +1969,7 @@ void Workspace::mouse_down(double x, double y, bool shift, bool alt, bool ctrl,
       replace_in_sidebar();
     else if (hit == -5)
       replace_one_in_sidebar();
-    else
+    else if (hit >= 0 && double_click)
       open_search_hit(hit);
     return;
   }

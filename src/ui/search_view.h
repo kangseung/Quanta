@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/search.h"
@@ -91,8 +93,9 @@ class SearchView {
     Field f{};
     return visible_ && field_at(x, y, f);
   }
-  /// 结果下标；输入框 -2；选项变化 -3；没命中 -1。
-  int mouse_down(double x, double y, bool shift = false);
+  /// 点击命中行：返回命中下标（单击只选中，双击由调用方打开）；文件分组头折叠返回 -6；
+  /// 输入框 -2；选项变化 -3；替换按钮 -4/-5；没命中 -1。
+  int mouse_down(double x, double y, bool shift = false, bool double_click = false);
   void mouse_move(double x, double y);
   void mouse_up();
   void scroll(double rows);
@@ -122,8 +125,27 @@ class SearchView {
   bool field_at(double x, double y, Field& out) const;
   Rect option_rect(int index) const;
   double row_h() const { return lh_ * 2 + 2; }
+  double header_row_h() const { return std::round(lh_ + 10.0); }
   int visible_results() const;
   void ensure_selected_visible();
+  struct Group {
+    std::string path;
+    std::string rel;
+    std::vector<int> hit_indices;
+  };
+  struct DisplayRow {
+    int group = -1;
+    int hit = -1;  // -1 表示文件分组头
+  };
+  void rebuild_rows();
+  double body_top() const { return option_rect(0).bottom() + 16 + lh_; }
+  double body_height() const { return std::max(0.0, area_.bottom() - body_top()); }
+  double max_scroll_px() const { return std::max(0.0, content_h_ - body_height()); }
+  double row_height(const DisplayRow& r) const { return r.hit < 0 ? header_row_h() : row_h(); }
+  int row_at(double content_y) const;
+  bool group_collapsed(const std::string& path) const {
+    return collapsed_paths_.find(path) != collapsed_paths_.end();
+  }
   double measure(std::string_view text) const;
   size_t offset_at(Field field, double x) const;
   static bool has_selection(const TextEdit& e) { return e.cursor != e.anchor; }
@@ -152,8 +174,14 @@ class SearchView {
   core::SearchOptions options_;
   bool options_changed_ = false;
   ScrollModel scroll_;
+  std::vector<Group> groups_;
+  std::vector<DisplayRow> rows_;
+  std::vector<double> row_tops_;  // rows_.size() + 1，内容坐标系像素偏移
+  std::unordered_set<std::string> collapsed_paths_;
+  double content_h_ = 0.0;
+  bool rows_dirty_ = true;
   int selected_ = -1;
-  int hot_ = -1;
+  int hot_ = -1;  // 当前悬停的显示行下标
   int hot_option_ = -1;
   bool hot_replace_one_ = false;
   bool hot_replace_all_ = false;

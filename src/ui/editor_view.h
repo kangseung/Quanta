@@ -313,6 +313,8 @@ class EditorView : public ScrollViewport {
   void goto_position(int row, size_t column);
   /// 同 goto_position，但把目标行放到视口垂直居中位置。
   void goto_position_centered(int row, size_t column);
+  /// 跳转到搜索命中：按 UTF-8 字节列/长度选中匹配文本，并把命中行滚动到视口垂直中央。
+  void goto_match_centered(int row, size_t byte_column, size_t byte_length);
   /// 把光标移到指定行和用户可见字符列（0 基，供“转到行:列”使用）。
   void goto_character(int row, size_t column);
   /// 外部格式化／WorkspaceEdit 替换全文后，收敛旧光标、选区和折叠状态。

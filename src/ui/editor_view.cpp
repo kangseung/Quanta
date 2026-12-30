@@ -1771,6 +1771,37 @@ void EditorView::goto_position_centered(int row, size_t column) {
   scroll_x_ = 0.0;  // 跳转后横向回到左对齐，避免只露出目标列导致左侧代码被裁掉
 }
 
+void EditorView::goto_match_centered(int row, size_t byte_column, size_t byte_length) {
+  row = std::clamp(row, 0, std::max(0, doc_.line_count() - 1));
+  const size_t line_begin = doc_.line_begin(row);
+  const size_t line_end = doc_.line_end(row);
+  const std::string& text = doc_.text();
+  size_t begin = std::min(line_end, line_begin + byte_column);
+  // 搜索结果可能因文件已编辑而轻微过期，选区边缘不能落在 UTF-8 continuation byte 上。
+  while (begin > line_begin && begin < text.size() &&
+         (static_cast<unsigned char>(text[begin]) & 0xC0) == 0x80)
+    --begin;
+  size_t end = std::min(line_end, begin + byte_length);
+  while (end > begin && end < text.size() &&
+         (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
+    --end;
+  clear_multi();
+  set_cursor_offset(begin, false);
+  if (end > begin) {
+    row_ = doc_.row_of(end);
+    col_ = end - doc_.line_begin(row_);
+    anchor_ = begin;
+    selecting_ = true;
+  }
+  ensure_visible();
+  rebuild_segs();
+  const int cur = visual_index(row, begin);
+  const int max_scroll = std::max(0, visual_total() - rows_);
+  scroll_ = std::clamp(cur - rows_ / 2, 0, max_scroll);
+  cancel_scroll_animation();
+  scroll_x_ = 0.0;
+}
+
 void EditorView::goto_character(int row, size_t column) {
   row = std::clamp(row, 0, std::max(0, doc_.line_count() - 1));
   size_t offset = doc_.line_begin(row);

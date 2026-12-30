@@ -11505,6 +11505,116 @@ void test_ctrl_k_chord_does_not_leak(const fs::path& root) {
         "Ctrl+K 后按 F6 不会让下一次 Ctrl+F 误触组合命令");
 }
 
+void test_sidebar_search_group_and_open(const fs::path& root) {
+  const fs::path project = root / "sidebar-search-group";
+  const fs::path a = project / "a.cpp";
+  const fs::path b = project / "b.cpp";
+  std::string a_text;
+  for (int i = 0; i < 120; ++i) {
+    if (i == 2)
+      a_text += "int first = needle;\n";
+    else if (i == 80)
+      a_text += "int marker80 = needle;\n";
+    else
+      a_text += "int line_" + std::to_string(i) + " = 0;\n";
+  }
+  write_file(a, a_text);
+  write_file(b, "int other = needle;\n");
+
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(project.string());
+  ws.open_path(b.string());
+  const auto wait_search = [&ws] {
+    for (int i = 0; i < 2000; ++i) {
+      if (ws.poll_search()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  };
+  ui::KeyEvent search;
+  search.ctrl = true;
+  search.shift = true;
+  search.code = 'f';
+  ws.key(search);
+  ws.text("needle");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  ws.key(enter);
+  check(wait_search(), "侧栏分组搜索收到结果");
+
+  const auto find_entry = [](const PositionPainter& p, const std::string& text, double& x,
+                             double& y) {
+    for (const auto& e : p.entries) {
+      if (e.text == text && e.x < 300.0) {
+        x = e.x;
+        y = e.baseline;
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto has_entry = [&](const PositionPainter& p, const std::string& text) {
+    double x = 0;
+    double y = 0;
+    return find_entry(p, text, x, y);
+  };
+  PositionPainter p0;
+  ws.draw(p0);
+  check(has_entry(p0, "a.cpp") && has_entry(p0, "b.cpp") && has_entry(p0, "2 处") &&
+            has_entry(p0, "1 处") && has_entry(p0, "行 3") && has_entry(p0, "行 81") &&
+            has_entry(p0, "行 1"),
+        "全局搜索按文件分组显示文件头、命中数与缩进命中行");
+
+  double hx = 0;
+  double hy = 0;
+  check(find_entry(p0, "a.cpp", hx, hy), "全局搜索可定位 a.cpp 分组头");
+  const double hclick_x = hx + 2.0;
+  const double hclick_y = hy - p0.ascent() + p0.line_height() / 2.0;
+  ws.mouse_down(hclick_x, hclick_y, false);
+  ws.mouse_up(hclick_x, hclick_y);
+  PositionPainter p1;
+  ws.draw(p1);
+  check(has_entry(p1, "a.cpp") && has_entry(p1, "行 1") && !has_entry(p1, "行 3") &&
+            !has_entry(p1, "行 81"),
+        "点击文件分组头折叠 a.cpp 的命中行");
+  double hx2 = 0;
+  double hy2 = 0;
+  check(find_entry(p1, "a.cpp", hx2, hy2), "折叠后可再次定位 a.cpp 分组头");
+  const double h2_x = hx2 + 2.0;
+  const double h2_y = hy2 - p1.ascent() + p1.line_height() / 2.0;
+  ws.mouse_down(h2_x, h2_y, false);
+  ws.mouse_up(h2_x, h2_y);
+  PositionPainter p2;
+  ws.draw(p2);
+  check(has_entry(p2, "行 3") && has_entry(p2, "行 81"), "再次点击文件分组头展开命中行");
+
+  double lx = 0;
+  double ly = 0;
+  check(find_entry(p2, "行 81", lx, ly), "全局搜索可定位 a.cpp 第 81 行命中");
+  const double click_x = lx + 2.0;
+  const double click_y = ly - p2.ascent() + p2.line_height() / 2.0;
+  ws.mouse_down(click_x, click_y, false);
+  ws.mouse_up(click_x, click_y);
+  check(ws.active_document_text() == "int other = needle;\n",
+        "单击搜索命中行只选中不切换当前文件");
+  ws.mouse_down(click_x, click_y, false, false, false, true);
+  ws.mouse_up(click_x, click_y);
+  check(ws.active_document_text() == a_text, "双击搜索命中行打开对应文件并跳转到命中");
+  PositionPainter p3;
+  ws.draw(p3);
+  double marker_y = -1;
+  for (const auto& e : p3.entries) {
+    if (e.text.find("marker80") != std::string::npos) {
+      marker_y = e.baseline;
+      break;
+    }
+  }
+  check(marker_y > 250.0 && marker_y < 650.0,
+        "双击搜索命中后把标记代码滚动到代码编辑区垂直中央");
+}
+
 void test_sidebar_search_escape_returns_to_editor(const fs::path& root) {
   const fs::path file = root / "search-esc.txt";
   write_file(file, "hello\n");
@@ -19000,6 +19110,7 @@ int main(int argc, char** argv) {
   test_global_empty_replace(temp.path);
   test_search_excludes_settings(temp.path);
   test_sidebar_search_replace(temp.path);
+  test_sidebar_search_group_and_open(temp.path);
   test_sidebar_replace_filter_and_step(temp.path);
   test_sidebar_replace_pending_query(temp.path);
   test_sidebar_replace_while_searching(temp.path);

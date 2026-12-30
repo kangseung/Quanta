@@ -453,7 +453,14 @@ void Workspace::open_search_hit(int index) {
   const SearchView::Hit selected = search_view_.hit(static_cast<size_t>(index));
   set_focus(FocusArea::Editor);
   open_or_focus(selected.path);
-  if (Tab* t = active()) t->view->goto_position(selected.line - 1, selected.col);
+  if (Tab* t = active()) {
+    const int row = std::max(0, selected.line - 1);
+    if (selected.length > 0)
+      t->view->goto_match_centered(row, static_cast<size_t>(std::max(0, selected.col)),
+                                   selected.length);
+    else
+      t->view->goto_position_centered(row, 0);
+  }
 }
 
 
