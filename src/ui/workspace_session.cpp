@@ -17,6 +17,7 @@
 #include "core/time.h"
 #include "core/version.h"
 #include "ui/image_browser.h"
+#include "ui/pdf_tab_content.h"
 #include "ui/themes/themes.h"
 
 #include <cairo.h>
@@ -1290,6 +1291,12 @@ void Workspace::zoom(int delta) {
     full_repaint_ = true;
     return;
   }
+  if (Tab* cur = active(); cur && cur->pdf()) {
+    cur->pdf()->place(tab_pane_rect(*cur));
+    cur->pdf()->zoom_step(delta);
+    full_repaint_ = true;
+    return;
+  }
   constexpr int kMin = 9;
   constexpr int kMax = 32;
   const int px = delta == 0 ? 15 : std::clamp(font_px_ + delta, kMin, kMax);
@@ -1895,6 +1902,7 @@ void Workspace::restore_session(const std::vector<RemoteFilePrefetch>* prefetche
         copy.bytes = pf->bytes;
         copy.has_bytes = pf->has_bytes;
         copy.deferred = pf->deferred;
+        copy.pdf = std::move(const_cast<RemoteFilePrefetch*>(pf)->pdf);
         open_preloaded_file(std::move(copy), false);
       } else {
         open_path(path);
@@ -2662,6 +2670,40 @@ void Workspace::load_image_preview(Tab& t, const std::string& path) {
   load_image_preview_bytes(t, path, bytes);
 }
 
+void Workspace::load_pdf_preview_bytes(Tab& t, const std::string& path, const std::string& bytes,
+                                       std::unique_ptr<core::PdfDocument> parsed_pdf) {
+  if (!pdf_loader_) {
+    t.content = make_pdf_tab_content(*t.doc, nullptr, "当前构建未启用 PDF 预览");
+    return;
+  }
+  std::unique_ptr<core::PdfDocument> pdf = std::move(parsed_pdf);
+  if (!pdf && !bytes.empty()) pdf = pdf_loader_(bytes);
+  if (!pdf || pdf->page_count() <= 0) {
+    const std::string msg =
+        "无法解析 PDF 文件：" + ws_filename(path) + "（可能已损坏、受密码保护或缺少系统 PDF 库）";
+    t.content = make_pdf_tab_content(*t.doc, nullptr, msg);
+    return;
+  }
+  t.content = make_pdf_tab_content(*t.doc, std::move(pdf));
+  if (auto* pv = t.content ? t.content->as_pdf() : nullptr) {
+    pv->set_async_render(pdf_async_render_);
+    pv->set_smooth_scroll(settings_.smooth_scroll());
+  }
+}
+
+void Workspace::load_pdf_preview(Tab& t, const std::string& path) {
+  if (!pdf_loader_) {
+    t.content = make_pdf_tab_content(*t.doc, nullptr, "当前构建未启用 PDF 预览");
+    return;
+  }
+  std::string bytes;
+  if (!ws_read_file(path, bytes) || bytes.empty()) {
+    t.content = make_pdf_tab_content(*t.doc, nullptr, "无法读取 PDF 文件：" + ws_filename(path));
+    return;
+  }
+  load_pdf_preview_bytes(t, path, bytes, nullptr);
+}
+
 void Workspace::open_image_browser(const std::string& folder) {
   const std::string base =
       folder.empty() ? (root_dir_.empty() ? ws_abs(".") : root_dir_) : folder;
@@ -2802,6 +2844,7 @@ void Workspace::open_path(const std::string& path, bool preview) {
   }
   const std::string ext = lower_ext(path);
   const bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp";
+  const bool pdf = ext == ".pdf";
   const core::FileStat st = ws_stat(path);
   if (image) {
     core::Document image_doc = core::Document::blank();
@@ -2810,6 +2853,13 @@ void Workspace::open_path(const std::string& path, bool preview) {
     image_doc.set_read_only(true);
     add_tab(std::move(image_doc), preview);
     if (Tab* t = active()) load_image_preview(*t, path);
+  } else if (pdf && st.exists) {
+    core::Document pdf_doc = core::Document::blank();
+    pdf_doc.set_vfs(vfs_);
+    pdf_doc.set_path(path);
+    pdf_doc.set_read_only(true);
+    add_tab(std::move(pdf_doc), preview);
+    if (Tab* t = active()) load_pdf_preview(*t, path);
   } else if (st.exists && looks_binary(vfs_ref(), path)) {
     // 不支持打开的二进制文件直接弹出只读确认框（无输入框），避免开出空白可编辑标签页。
     const std::string fname = ws_filename(path);
@@ -2877,6 +2927,7 @@ void Workspace::open_preloaded_file(RemoteFilePrefetch file, bool preview) {
   }
   const std::string ext = lower_ext(path);
   const bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp";
+  const bool pdf = ext == ".pdf";
   if (file.deferred && file.stat.exists) {
     core::Document stub_doc = core::Document::blank();
     stub_doc.set_vfs(vfs_);
@@ -2885,6 +2936,10 @@ void Workspace::open_preloaded_file(RemoteFilePrefetch file, bool preview) {
     add_tab(std::move(stub_doc), preview);
     if (Tab* t = active()) {
       t->deferred_remote = true;
+      if (pdf) {
+        t->content = make_pdf_tab_content(
+            *t->doc, nullptr, "切到此标签页时将从远端按需加载 " + ws_filename(path));
+      }
     }
     return;
   }
@@ -2896,6 +2951,15 @@ void Workspace::open_preloaded_file(RemoteFilePrefetch file, bool preview) {
     add_tab(std::move(image_doc), preview);
     if (Tab* t = active(); t && file.has_bytes)
       load_image_preview_bytes(*t, path, file.bytes);
+  } else if (pdf && file.stat.exists) {
+    core::Document pdf_doc = core::Document::blank();
+    pdf_doc.set_vfs(vfs_);
+    pdf_doc.set_path(path);
+    pdf_doc.set_read_only(true);
+    add_tab(std::move(pdf_doc), preview);
+    if (Tab* t = active()) {
+      load_pdf_preview_bytes(*t, path, file.bytes, std::move(file.pdf));
+    }
   } else if (file.stat.exists && file.has_bytes && looks_binary_bytes(file.bytes)) {
     const std::string fname = ws_filename(path);
     prompt_.open_confirm(
@@ -2953,9 +3017,10 @@ void Workspace::open_or_focus_ui(const std::string& path, bool preview) {
   const uint64_t ui_gen = remote_ui_gen_;
   core::Vfs* vfs_ptr = &vfs_ref();
   const std::string target = path;
+  const core::PdfLoader pdf_loader = pdf_loader_;
   remote_busy_msg_ = "正在打开 " + ws_filename(path) + "…";
   full_repaint_ = true;
-  queue_remote_io_task([this, gen, ui_gen, preview, target, vfs_ptr]() {
+  queue_remote_io_task([this, gen, ui_gen, preview, target, vfs_ptr, pdf_loader]() {
     {
       std::lock_guard<std::mutex> lk(remote_io_mu_);
       if (remote_io_stop_ || ui_gen != remote_ui_gen_ || gen != remote_open_gen_) return;
@@ -2965,6 +3030,10 @@ void Workspace::open_or_focus_ui(const std::string& path, bool preview) {
     pf.stat = vfs_ptr->stat(target);
     if (pf.stat.exists && !pf.stat.is_dir) {
       pf.has_bytes = vfs_ptr->read_file(target, pf.bytes);
+      const std::string ext = lower_ext(target);
+      if (ext == ".pdf" && pf.has_bytes && !pf.bytes.empty() && pdf_loader) {
+        pf.pdf = pdf_loader(pf.bytes);
+      }
     }
     {
       std::lock_guard<std::mutex> lk(remote_io_mu_);
@@ -4198,12 +4267,19 @@ void Workspace::hydrate_deferred_remote_tab(int idx) {
   const std::string path = t.doc->path();
   if (path.empty() || !is_remote()) return;
   t.deferred_loading = true;
+  if (t.is_pdf()) {
+    t.content =
+        make_pdf_tab_content(*t.doc, nullptr, "正在从远端加载 " + ws_filename(path) + "…");
+  }
   if (!async_remote_ui_) {
     RemoteFilePrefetch pf;
     pf.path = path;
     pf.stat = vfs_ref().stat(path);
     if (pf.stat.exists && !pf.stat.is_dir) {
       pf.has_bytes = vfs_ref().read_file(path, pf.bytes);
+      if (lower_ext(path) == ".pdf" && pf.has_bytes && !pf.bytes.empty() && pdf_loader_) {
+        pf.pdf = pdf_loader_(pf.bytes);
+      }
     }
     apply_hydrated_tab(std::move(pf));
     return;
@@ -4212,7 +4288,8 @@ void Workspace::hydrate_deferred_remote_tab(int idx) {
   full_repaint_ = true;
   const uint64_t ui_gen = remote_ui_gen_;
   core::Vfs* vfs_ptr = &vfs_ref();
-  queue_remote_io_task([this, ui_gen, path, vfs_ptr]() {
+  const core::PdfLoader pdf_loader = pdf_loader_;
+  queue_remote_io_task([this, ui_gen, path, vfs_ptr, pdf_loader]() {
     {
       std::lock_guard<std::mutex> lk(remote_io_mu_);
       if (remote_io_stop_ || ui_gen != remote_ui_gen_) return;
@@ -4222,6 +4299,9 @@ void Workspace::hydrate_deferred_remote_tab(int idx) {
     pf.stat = vfs_ptr->stat(path);
     if (pf.stat.exists && !pf.stat.is_dir) {
       pf.has_bytes = vfs_ptr->read_file(path, pf.bytes);
+      if (lower_ext(path) == ".pdf" && pf.has_bytes && !pf.bytes.empty() && pdf_loader) {
+        pf.pdf = pdf_loader(pf.bytes);
+      }
     }
     {
       std::lock_guard<std::mutex> lk(remote_io_mu_);
@@ -4248,8 +4328,11 @@ void Workspace::apply_hydrated_tab(RemoteFilePrefetch file) {
   tab.deferred_remote = false;
   const std::string ext = lower_ext(path);
   const bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp";
+  const bool pdf = ext == ".pdf";
   if (image) {
     if (file.has_bytes) load_image_preview_bytes(tab, path, file.bytes);
+  } else if (pdf) {
+    load_pdf_preview_bytes(tab, path, file.bytes, std::move(file.pdf));
   } else if (file.stat.exists && file.has_bytes && !looks_binary_bytes(file.bytes)) {
     init_tab_from_document(
         tab, core::Document::from_bytes(path, vfs_, std::move(file.bytes), file.stat.mtime_ns));
