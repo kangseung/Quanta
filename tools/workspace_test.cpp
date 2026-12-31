@@ -11648,7 +11648,7 @@ void test_pane_quick_open_and_hover_path(const fs::path& root) {
     ws.mouse_move(tx, ty);
     PositionPainter hover_p;
     ws.draw(hover_p);
-    const std::string abs = core::to_path(main_file).string();
+    const std::string abs = main_file.string();
     check(std::any_of(hover_p.entries.begin(), hover_p.entries.end(), [&](const auto& e) {
             return e.text.find(abs) != std::string::npos;
           }),
