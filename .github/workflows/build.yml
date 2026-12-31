@@ -182,6 +182,7 @@ jobs:
           pkg="quanta-${GITHUB_REF_NAME}-linux-x86_64"
           mkdir -p "dist/$pkg"
           cp build/quanta README.md LICENSE "dist/$pkg/"
+          cp -r docs "dist/$pkg/"
           # 远端开发 agent 随包分发；连接时由 quanta 自动上传到远端 ~/.cache/quanta-agent/<版本>-<架构>/
           cp build/quanta-agent "dist/$pkg/"
           # assets 与可执行文件同级时，程序会自己把自己指过去（见 main_x11.cpp 的 locate_assets）
@@ -329,6 +330,7 @@ jobs:
           pkg="quanta-${GITHUB_REF_NAME}-windows-x86_64"
           mkdir -p "dist/$pkg"
           cp build/quanta.exe README.md LICENSE "dist/$pkg/"
+          cp -r docs "dist/$pkg/"
           # SSH 远程开发：Windows 客户端连远端 Linux 时自动上传随包的 musl 静态 agent。
           cp build/quanta-agent-linux-x86_64 "dist/$pkg/"
           cp -r assets "dist/$pkg/"
@@ -390,6 +392,10 @@ jobs:
           PY
           if [ ! -s release-notes.txt ]; then
             echo "::error::CHANGELOG.md 缺少 $GITHUB_REF_NAME 的简要说明；每次发版必须在顶部新增同名小节"
+            exit 1
+          fi
+          if [ ! -f docs/FEATURES.md ] || ! grep -q "$GITHUB_REF_NAME" docs/FEATURES.md; then
+            echo "::error::docs/FEATURES.md 缺少 $GITHUB_REF_NAME 版本号；每次发版必须同步更新功能列表文档"
             exit 1
           fi
           cat release-notes.txt

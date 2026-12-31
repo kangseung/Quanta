@@ -432,6 +432,7 @@ void Workspace::reset_for_remote_switch(const std::string& new_root) {
   debug_out_.set_visible(false);
   debug_out_.set_title("调试");
   tabs_.clear();
+  reset_panes();
   settings_.close();
   active_ = -1;
   split_tab_ = -1;
@@ -562,6 +563,7 @@ Workspace::Workspace(const Theme& theme) : owned_theme_(theme), theme_(&owned_th
           sidebar_.reload();
         scm_refresh();
       },
+      [this] { prompt_open_by_path(); },
       [this] { sidebar_.collapse_all(); });
   sidebar_.set_empty_actions([this] { show_open_folder(); }, [this] { open_remote_sidebar(); });
   sidebar_.set_timeline_handler([this](const std::string& key) {
@@ -978,9 +980,9 @@ void Workspace::build_menus() {
   view.entries.push_back({"输出面板", "Ctrl+Shift+U", [this] { toggle_panel(); }});
   view.entries.push_back({"清空输出", "", [this] { panel_.clear(); }});
   view.entries.push_back({"重新启动语言服务器", "", [this] { restart_language_server(); }});
-  view.entries.push_back({"拆分编辑器（右）", "Ctrl+\\", [this] { toggle_split(); }});
-  view.entries.push_back({"拆分编辑器（下）", "", [this] { toggle_split_down(); }});
-  view.entries.push_back({"交换两侧标签", "Ctrl+Alt+←/→", [this] { swap_groups(); }});
+  view.entries.push_back({"拆分编辑器（右）", "Ctrl+\\", [this] { split_focused_pane(false); }});
+  view.entries.push_back({"拆分编辑器（下）", "", [this] { split_focused_pane(true); }});
+  view.entries.push_back({"关闭当前窗格", "", [this] { close_focused_pane(); }});
   view.entries.push_back({"在侧边打开当前标签", "Ctrl+Alt+O", [this] { open_to_side(active_); }});
   view.entries.push_back({"面板停靠右侧", "Ctrl+Alt+P", [this] { toggle_panel_right(); }});
   view.entries.push_back({"侧边栏停靠右侧", "Ctrl+Alt+S", [this] { toggle_sidebar_right(); }});
@@ -1025,13 +1027,25 @@ void Workspace::build_menus() {
   view.entries.push_back({"缩小字号", "Ctrl+-", [this] { zoom(-1); }});
   view.entries.push_back({"重置缩放", "Ctrl+0", [this] { zoom(0); }});
   view.entries.push_back({"界面缩放…", "", [this] { pick_ui_scale(); }});
-  view.entries.push_back({"", "", {}, true});
-  for (const ThemeEntry& e : all_themes()) {
-    view.entries.push_back({e.name, "", [this, name = std::string(e.name)] {
-                                            settings_.set_theme(name);
-                                            set_theme(resolve_theme(name));
-                                            save_settings();
-                                          }});
+
+  Menu theme_menu{"主题", {}};
+  {
+    const char* current_group = nullptr;
+    bool first_group = true;
+    for (const ThemeEntry& e : all_themes()) {
+      const char* group = e.group ? e.group : "";
+      if (!current_group || std::string_view(group) != std::string_view(current_group)) {
+        if (!first_group) theme_menu.entries.push_back({"", "", {}, true});
+        theme_menu.entries.push_back({group, "", {}, false, true, true});
+        current_group = group;
+        first_group = false;
+      }
+      theme_menu.entries.push_back({e.name, "", [this, name = std::string(e.name)] {
+                                          settings_.set_theme(name);
+                                          set_theme(resolve_theme(name));
+                                          save_settings();
+                                        }});
+    }
   }
 
   Menu build{"生成", {}};
@@ -1133,6 +1147,7 @@ void Workspace::build_menus() {
   menu_scm.entries.push_back({"刷新状态", "", [this] { scm_refresh(); }});
 
   Menu help{"帮助", {}};
+  help.entries.push_back({"功能列表", "", [this] { show_features_doc(); }});
   help.entries.push_back({"快捷键表", "Ctrl+K Ctrl+S", [this] { show_shortcuts(); }});
   help.entries.push_back({"关于", "", [this] { show_about(); }});
 
@@ -1141,6 +1156,7 @@ void Workspace::build_menus() {
   menu_.add(std::move(select));
   menu_.add(std::move(go));
   menu_.add(std::move(view));
+  menu_.add(std::move(theme_menu));
   menu_.add(std::move(build));
   menu_.add(std::move(run));
   menu_.add(std::move(menu_term));
@@ -1159,14 +1175,48 @@ void Workspace::set_native_menu(bool on) {
 
 
 void Workspace::show_about() {
-  std::vector<Picker::Item> items;
-  items.push_back({"Quanta 原生 IDE", "C++ / Cairo 自绘", {}});
-  items.push_back({"版本", core::app_version(), {}});
-  items.push_back({"构建", std::string(__DATE__) + " " + std::string(__TIME__), {}});
-  items.push_back({"渲染", renderer_name_, {}});
-  items.push_back({"语言服务", "clangd / " + core::python_lsp_auto_order_text(" / "), {}});
-  items.push_back({"调试", "DAP（debugpy / gdb / lldb-dap）", {}});
-  picker_.open("关于", std::move(items));
+  const std::string msg =
+      std::string("Quanta 原生 IDE（C++20 + Cairo 自绘）\n") +
+      "版本：v" + core::app_version() + "\n"
+      "作者：Jiangsheng & Zhu-Aemon\n"
+      "项目主页：https://github.com/kangseung/Quanta\n"
+      "许可证：MIT + No Capture License (MITNC-1.1)\n"
+      "（源码可见协议，非 OSI 开源；详见仓库 LICENSE）\n\n"
+      "面向写 C++ 和 Python 的人：读代码、改代码、编译、下断点、跑一遍、"
+      "进 IPython 试因子。\n"
+      "JSON / Markdown / HTML / CSS 只要求看得清、有高亮和基本语法提示，不追求运行能力。\n\n"
+      "构建：" + std::string(__DATE__) + " " + std::string(__TIME__) + "\n"
+      "渲染：" + renderer_name_ + "\n"
+      "语言服务：clangd / " + core::python_lsp_auto_order_text(" / ") + "\n"
+      "调试：DAP（debugpy / gdb / lldb-dap）";
+  prompt_.open_confirm("关于 Quanta", msg, {{"确定", nullptr, true}}, 0);
+}
+
+
+void Workspace::show_features_doc() {
+  std::vector<std::string> candidates;
+  if (!docs_dir_.empty()) candidates.push_back(core::join_path(docs_dir_, "FEATURES.md"));
+  candidates.push_back("docs/FEATURES.md");
+#ifdef QUANTA_SOURCE_DIR
+  candidates.push_back(std::string(QUANTA_SOURCE_DIR) + "/docs/FEATURES.md");
+#endif
+  std::string found;
+  for (const std::string& cand : candidates) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(io_path(cand), ec)) {
+      found = absolute_path(cand);
+      break;
+    }
+  }
+  if (found.empty()) {
+    notify("未找到功能列表文档 docs/FEATURES.md");
+    return;
+  }
+  open_or_focus_ui(found, false);
+  Tab* t = active();
+  if (t && !t->is_virtual() && t->doc && core::lang_of(t->doc->path()) == core::Lang::Markdown) {
+    if (!md_.visible()) toggle_markdown_preview();
+  }
 }
 
 
@@ -1259,21 +1309,10 @@ void Workspace::set_theme(const Theme& theme) {
 
 
 Rect Workspace::tab_pane_rect(const Tab& t) const {
-  const double eh = std::max(0.0, work_bottom() - editor_top_ - bottom_h_);
-  if (!split_on()) return Rect{editor_x_, editor_top_, std::max(0.0, content_w()), eh};
-  const bool is_second =
-      split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size()) &&
-      &t == &tabs_[static_cast<size_t>(split_tab_)];
-  if (split_h_) {
-    const double top_h = std::max(0.0, split_y_ - editor_top_ - 1);
-    const double bot_h = std::max(0.0, eh - top_h - 2);
-    return is_second ? Rect{editor_x_, split_y_ + 1, content_w(), bot_h}
-                     : Rect{editor_x_, editor_top_, content_w(), top_h};
-  }
-  const double left_w = std::max(0.0, split_x_ - editor_x_ - 1);
-  const double right_w = std::max(0.0, content_right_ - (split_x_ + 1));
-  return is_second ? Rect{split_x_ + 1, editor_top_, right_w, eh}
-                   : Rect{editor_x_, editor_top_, left_w, eh};
+  const int pane_id = pane_of_tab_id(t.id);
+  if (const Pane* p = pane_by_id(pane_id); p && p->leaf) return p->content_rect;
+  return Rect{editor_x_, editor_top_, std::max(0.0, content_right_ - editor_x_),
+              std::max(0.0, work_bottom() - editor_top_ - bottom_h_)};
 }
 
 void Workspace::zoom(int delta) {
@@ -1686,6 +1725,9 @@ void Workspace::load_settings(const std::string* prefetched_proj_cfg, bool skip_
   if (const core::Json* split = j.find("split")) session_split_ = static_cast<int>(split->number());
   if (const core::Json* horizontal = j.find("split_h")) session_split_h_ = horizontal->boolean();
   if (const core::Json* focus = j.find("focus_right")) session_focus_right_ = focus->boolean();
+  session_panes_json_.clear();
+  if (const core::Json* panes = j.find("panes"); panes && panes->is_object())
+    session_panes_json_ = panes->dump();
   bool loaded_breakpoints = false;
   if (const core::Json* bps = j.find("breakpoints"); bps && bps->is_array()) {
     if (const core::Json::Array* items = bps->array_items()) {
@@ -1843,6 +1885,40 @@ void Workspace::save_settings() {
   saved.set("split", core::Json(split_tab_));
   saved.set("split_h", core::Json(split_h_));
   saved.set("focus_right", core::Json(focus_right_));
+  {
+    std::function<core::Json(int)> dump_pane = [&](int pane_id) -> core::Json {
+      const Pane* p = pane_by_id(pane_id);
+      core::Json obj = core::Json::object();
+      if (!p) return obj;
+      if (!p->leaf) {
+        obj.set("split_h", core::Json(p->split_h));
+        obj.set("ratio", core::Json(p->ratio));
+        obj.set("a", dump_pane(p->child0));
+        obj.set("b", dump_pane(p->child1));
+        return obj;
+      }
+      core::Json tabs = core::Json::array();
+      core::Json active_path;
+      bool has_active = false;
+      for (int id : p->tab_ids) {
+        const int idx = tab_index_for_id(id);
+        if (idx < 0) continue;
+        const Tab& t = tabs_[static_cast<size_t>(idx)];
+        if (t.is_virtual() || t.doc->path().empty()) continue;
+        const std::string full = ws_abs(t.doc->path());
+        tabs.push(core::Json(full));
+        if (id == p->active_id) {
+          active_path = core::Json(full);
+          has_active = true;
+        }
+      }
+      obj.set("tabs", std::move(tabs));
+      if (has_active) obj.set("active", active_path);
+      obj.set("focused", core::Json(p->id == focused_pane_));
+      return obj;
+    };
+    if (root_pane_ >= 0) saved.set("panes", dump_pane(root_pane_));
+  }
   core::Json bps = core::Json::array();
   for (const auto& [path, lines] : breakpoints_) {
     for (const int line : lines) {
@@ -1936,16 +2012,125 @@ void Workspace::restore_session(const std::vector<RemoteFilePrefetch>* prefetche
   }
   if (session_active_ >= 0 && !tabs_.empty())
     active_ = std::clamp(session_active_, 0, static_cast<int>(tabs_.size()) - 1);
-  if (session_split_ >= 0 && session_split_ < static_cast<int>(tabs_.size()) &&
-      session_split_ != active_) {
-    split_tab_ = session_split_;
-    split_h_ = session_split_h_;
-    focus_right_ = session_focus_right_;
-  } else {
-    split_tab_ = -1;
-    split_h_ = false;
-    focus_right_ = false;
+  ensure_pane_root();
+  if (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+    if (Pane* p = pane_by_id(pane_of_tab(active_)); p && p->leaf) {
+      p->active_id = tabs_[static_cast<size_t>(active_)].id;
+      focused_pane_ = p->id;
+    }
   }
+  // 恢复窗格树（新格式 panes；旧格式仅有 split/split_h/focus_right）。
+  if (!session_panes_json_.empty()) {
+    if (core::Json parsed = core::Json::parse(session_panes_json_); parsed.is_object()) {
+      panes_.clear();
+      next_pane_id_ = 1;
+      root_pane_ = -1;
+      focused_pane_ = -1;
+      std::vector<int> assigned_ids;
+      std::function<int(const core::Json&, int)> build = [&](const core::Json& node,
+                                                             int parent) -> int {
+        const core::Json* a = node.find("a");
+        const core::Json* b = node.find("b");
+        if (a && b) {
+          Pane n;
+          n.id = next_pane_id_++;
+          n.parent = parent;
+          n.leaf = false;
+          if (const core::Json* sh = node.find("split_h"); sh && sh->is_bool())
+            n.split_h = sh->boolean();
+          if (const core::Json* rt = node.find("ratio"); rt && rt->is_number())
+            n.ratio = std::clamp(rt->number(), 0.08, 0.92);
+          panes_.push_back(n);
+          const int c0 = build(*a, n.id);
+          const int c1 = build(*b, n.id);
+          if (Pane* pn = pane_by_id(n.id)) {
+            pn->child0 = c0;
+            pn->child1 = c1;
+          }
+          return n.id;
+        }
+        Pane leaf;
+        leaf.id = next_pane_id_++;
+        leaf.parent = parent;
+        leaf.leaf = true;
+        bool is_focused = false;
+        if (const core::Json* fc = node.find("focused"); fc && fc->is_bool())
+          is_focused = fc->boolean();
+        std::string active_path;
+        if (const core::Json* ap = node.find("active"); ap && ap->is_string())
+          active_path = ap->str();
+        auto find_tab = [&](const std::string& path) -> int {
+          for (size_t ti = 0; ti < tabs_.size(); ++ti) {
+            if (tabs_[ti].is_virtual() || tabs_[ti].doc->path().empty()) continue;
+            if (ws_abs(tabs_[ti].doc->path()) == path) return static_cast<int>(ti);
+          }
+          return -1;
+        };
+        if (const core::Json* tjs = node.find("tabs");
+            tjs && tjs->is_array() && tjs->array_items()) {
+          for (const core::Json& item : *tjs->array_items()) {
+            if (!item.is_string()) continue;
+            const int ti = find_tab(item.str());
+            if (ti < 0) continue;
+            const int tid = tabs_[static_cast<size_t>(ti)].id;
+            if (std::find(assigned_ids.begin(), assigned_ids.end(), tid) != assigned_ids.end())
+              continue;
+            leaf.tab_ids.push_back(tid);
+            assigned_ids.push_back(tid);
+            if (item.str() == active_path) leaf.active_id = tid;
+          }
+        }
+        if (leaf.active_id < 0 && !leaf.tab_ids.empty()) leaf.active_id = leaf.tab_ids.front();
+        panes_.push_back(leaf);
+        if (is_focused) focused_pane_ = leaf.id;
+        return leaf.id;
+      };
+      root_pane_ = build(parsed, -1);
+      // 恢复时未出现在窗格里的标签（如新打开或非路径标签）挂到焦点窗格或第一个叶子
+      if (focused_pane_ < 0)
+        for (const Pane& p : panes_)
+          if (p.leaf) {
+            focused_pane_ = p.id;
+            break;
+          }
+      Pane* fp = pane_by_id(focused_pane_);
+      if (!fp || !fp->leaf) {
+        for (const Pane& p : panes_)
+          if (p.leaf) {
+            focused_pane_ = p.id;
+            fp = pane_by_id(focused_pane_);
+            break;
+          }
+      }
+      if (fp) {
+        for (Tab& t : tabs_) {
+          if (std::find(assigned_ids.begin(), assigned_ids.end(), t.id) != assigned_ids.end())
+            continue;
+          fp->tab_ids.push_back(t.id);
+          assigned_ids.push_back(t.id);
+        }
+        if (fp->active_id < 0 && !fp->tab_ids.empty()) fp->active_id = fp->tab_ids.front();
+      }
+    }
+  } else if (session_split_ >= 0 && session_split_ < static_cast<int>(tabs_.size()) &&
+             session_split_ != active_) {
+    // 旧版会话：单分屏右侧标签恢复（不破坏旧状态文件）
+    focused_pane_ = root_pane_;
+    sync_active_from_pane();
+    focused_pane_ = root_pane_;
+    split_focused_pane(session_split_h_);
+    const int new_pane = focused_pane_;
+    split_tab_drop_to_pane(session_split_, new_pane);
+    if (!session_focus_right_) {
+      if (active_ >= 0 && active_ < static_cast<int>(tabs_.size())) {
+        if (Pane* p = pane_by_id(pane_of_tab(active_)); p && p->leaf) {
+          p->active_id = tabs_[static_cast<size_t>(active_)].id;
+          focused_pane_ = p->id;
+        }
+      }
+    }
+  }
+  sync_active_from_pane();
   layout_views();
   ensure_visible_deferred_tabs_loaded();
   if (restored > 0) notify("已恢复 " + std::to_string(restored) + " 个未保存文档");
@@ -1956,35 +2141,48 @@ void Workspace::move_tab(int from, int to) {
   if (from == to || from < 0 || to < 0) return;
   if (from >= static_cast<int>(tabs_.size()) || to >= static_cast<int>(tabs_.size())) return;
   if (tabs_[static_cast<size_t>(from)].pinned) return;
-  int first_unpinned = 0;
-  while (first_unpinned < static_cast<int>(tabs_.size()) &&
-         tabs_[static_cast<size_t>(first_unpinned)].pinned)
-    ++first_unpinned;
-  to = std::max(to, std::min(first_unpinned, static_cast<int>(tabs_.size()) - 1));
-  Tab moved = std::move(tabs_[static_cast<size_t>(from)]);
-  tabs_.erase(tabs_.begin() + from);
-  tabs_.insert(tabs_.begin() + to, std::move(moved));
-  active_ = to;
-  // 右组记住的是文件而不是下标：拖拽会让下标整体位移，必须同步修正。
-  if (split_tab_ == from)
-    split_tab_ = to;
-  else if (from < split_tab_ && split_tab_ <= to)
-    --split_tab_;
-  else if (to <= split_tab_ && split_tab_ < from)
-    ++split_tab_;
+  const int owner = pane_of_tab(from);
+  Pane* pane = pane_by_id(owner);
+  if (!pane || !pane->leaf) return;
+  const int moved_id = tabs_[static_cast<size_t>(from)].id;
+  auto it = std::find(pane->tab_ids.begin(), pane->tab_ids.end(), moved_id);
+  if (it == pane->tab_ids.end()) return;
+  const int from_pos = static_cast<int>(it - pane->tab_ids.begin());
+  // 目标位置按同一窗格里的下标解释；若拖到别的位置上，按稳定 id 定位
+  int to_pos = from_pos;
+  if (to >= 0 && to < static_cast<int>(tabs_.size())) {
+    const int target_id = tabs_[static_cast<size_t>(to)].id;
+    auto tit = std::find(pane->tab_ids.begin(), pane->tab_ids.end(), target_id);
+    if (tit != pane->tab_ids.end()) to_pos = static_cast<int>(tit - pane->tab_ids.begin());
+    else to_pos = std::clamp(to_pos, 0, static_cast<int>(pane->tab_ids.size()) - 1);
+  }
+  if (from_pos == to_pos) {
+    active_ = from;
+    pane->active_id = moved_id;
+    focused_pane_ = pane->id;
+    lsp_dirty_ = true;
+    return;
+  }
+  pane->tab_ids.erase(pane->tab_ids.begin() + from_pos);
+  pane->tab_ids.insert(pane->tab_ids.begin() + to_pos, moved_id);
+  pane->active_id = moved_id;
+  focused_pane_ = pane->id;
+  active_ = from;  // 全局下标不变
   lsp_dirty_ = true;
 }
 
 
 Workspace::Tab* Workspace::active() {
-  const int i = split_on() && focus_right_ ? split_tab_ : active_;
-  return (i >= 0 && i < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(i)] : nullptr;
+  return (active_ >= 0 && active_ < static_cast<int>(tabs_.size()))
+             ? &tabs_[static_cast<size_t>(active_)]
+             : nullptr;
 }
 
 
 const Workspace::Tab* Workspace::active() const {
-  const int i = split_on() && focus_right_ ? split_tab_ : active_;
-  return (i >= 0 && i < static_cast<int>(tabs_.size())) ? &tabs_[static_cast<size_t>(i)] : nullptr;
+  return (active_ >= 0 && active_ < static_cast<int>(tabs_.size()))
+             ? &tabs_[static_cast<size_t>(active_)]
+             : nullptr;
 }
 
 std::string Workspace::active_document_text() const {
@@ -2008,9 +2206,10 @@ bool Workspace::settings_tab_active() const {
 
 
 bool Workspace::any_settings_visible() const {
-  if (active() && active()->is_settings()) return true;
-  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
-    return tabs_[static_cast<size_t>(split_tab_)].is_settings();
+  for (const Pane& p : panes_) {
+    if (!p.leaf) continue;
+    const int idx = tab_index_for_id(p.active_id);
+    if (idx >= 0 && tabs_[static_cast<size_t>(idx)].is_settings()) return true;
   }
   return false;
 }
@@ -2019,19 +2218,11 @@ bool Workspace::any_settings_visible() const {
 void Workspace::open_settings_tab() {
   const int existing = find_settings_tab();
   if (existing >= 0) {
-    if (split_on() && split_tab_ == existing) {
-      focus_right_ = true;
-    } else {
-      active_ = existing;
-      focus_right_ = false;
-    }
+    focus_tab(existing);
   } else {
     add_tab(core::Document{}, false);
     tabs_.back().content = make_settings_tab_content(
         settings_, [this] { apply_settings(); }, [this] { return work_bottom(); });
-    if (split_on() && focus_right_) {
-      split_tab_ = static_cast<int>(tabs_.size()) - 1;
-    }
   }
   settings_.open();
   set_focus(FocusArea::Editor);
@@ -2061,19 +2252,11 @@ void Workspace::open_diff_tab(std::string key, std::string title, const std::str
                               std::string old_path, std::string new_path, bool reuse_key) {
   int idx = reuse_key ? find_diff_tab(key) : -1;
   if (idx >= 0) {
-    if (split_on() && split_tab_ == idx) {
-      focus_right_ = true;
-    } else {
-      active_ = idx;
-      focus_right_ = false;
-    }
+    focus_tab(idx);
   } else {
     add_tab(core::Document{}, false);
     idx = static_cast<int>(tabs_.size()) - 1;
     tabs_[static_cast<size_t>(idx)].content = make_diff_tab_content(key);
-    if (split_on() && focus_right_) {
-      split_tab_ = idx;
-    }
   }
   DiffView* dv = tabs_[static_cast<size_t>(idx)].diff();
   dv->set_close_request([this, key] {
@@ -2455,19 +2638,13 @@ void Workspace::open_data_variable(int index) {
     }
   }
   if (idx >= 0) {
-    if (split_on() && split_tab_ == idx) {
-      focus_right_ = true;
-    } else {
-      active_ = idx;
-      focus_right_ = false;
-    }
+    focus_tab(idx);
     if (DataPreviewTabContent* preview = tabs_[static_cast<size_t>(idx)].content->as_data_preview())
       preview->set_variable(variable);
   } else {
     add_tab(core::Document{}, false);
     idx = static_cast<int>(tabs_.size()) - 1;
     tabs_[static_cast<size_t>(idx)].content = make_data_preview_tab_content(variable);
-    if (split_on() && focus_right_) split_tab_ = idx;
   }
   set_focus(FocusArea::Editor);
   layout_views();
@@ -2517,36 +2694,438 @@ bool Workspace::read_png_argb(const std::string& full_path, std::vector<unsigned
   return true;
 }
 
-Workspace::Tab* Workspace::pane_tab_at(double x, double y, int* index_out) {
-  if (tabs_.empty()) return nullptr;
-  int idx = active_;
-  if (split_on()) {
-    const bool in_right = split_h_ ? y >= split_y_ : x >= split_x_;
-    idx = in_right ? split_tab_ : active_;
+int Workspace::pane_count() const {
+  int n = 0;
+  for (const Pane& p : panes_)
+    if (p.leaf) ++n;
+  return n;
+}
+
+
+bool Workspace::split_on() const { return pane_count() > 1; }
+
+
+Workspace::Pane* Workspace::pane_by_id(int id) {
+  for (Pane& p : panes_)
+    if (p.id == id) return &p;
+  return nullptr;
+}
+
+
+const Workspace::Pane* Workspace::pane_by_id(int id) const {
+  for (const Pane& p : panes_)
+    if (p.id == id) return &p;
+  return nullptr;
+}
+
+
+int Workspace::pane_index_by_id(int id) const {
+  for (int i = 0; i < static_cast<int>(panes_.size()); ++i)
+    if (panes_[static_cast<size_t>(i)].id == id) return i;
+  return -1;
+}
+
+
+int Workspace::tab_index_for_id(int id) const {
+  for (int i = 0; i < static_cast<int>(tabs_.size()); ++i)
+    if (tabs_[static_cast<size_t>(i)].id == id) return i;
+  return -1;
+}
+
+
+int Workspace::pane_of_tab_id(int id) const {
+  for (const Pane& p : panes_) {
+    if (!p.leaf) continue;
+    if (std::find(p.tab_ids.begin(), p.tab_ids.end(), id) != p.tab_ids.end()) return p.id;
   }
+  return -1;
+}
+
+
+int Workspace::pane_of_tab(int tab_index) const {
+  if (tab_index < 0 || tab_index >= static_cast<int>(tabs_.size())) return -1;
+  return pane_of_tab_id(tabs_[static_cast<size_t>(tab_index)].id);
+}
+
+
+int Workspace::active_pane_id() const {
+  if (const Pane* p = pane_by_id(focused_pane_); p && p->leaf) return p->id;
+  return focused_pane_;
+}
+
+
+void Workspace::reset_panes() {
+  panes_.clear();
+  root_pane_ = -1;
+  focused_pane_ = -1;
+  split_drag_pane_ = -1;
+  pane_drop_target_ = -1;
+  pane_drop_active_ = false;
+  next_pane_id_ = 1;
+  active_ = -1;
+}
+
+
+void Workspace::ensure_pane_root() {
+  if (root_pane_ >= 0 && pane_by_id(root_pane_)) return;
+  panes_.clear();
+  Pane root;
+  root.id = next_pane_id_++;
+  root.leaf = true;
+  root.active_id = (active_ >= 0 && active_ < static_cast<int>(tabs_.size()))
+                       ? tabs_[static_cast<size_t>(active_)].id
+                       : -1;
+  panes_.push_back(root);
+  root_pane_ = root.id;
+  focused_pane_ = root.id;
+}
+
+
+void Workspace::sync_active_from_pane() {
+  Pane* p = pane_by_id(focused_pane_);
+  if (!p || !p->leaf) {
+    active_ = -1;
+    return;
+  }
+  int idx = tab_index_for_id(p->active_id);
+  if (idx < 0 && !p->tab_ids.empty()) {
+    idx = tab_index_for_id(p->tab_ids.front());
+    p->active_id = idx >= 0 ? tabs_[static_cast<size_t>(idx)].id : -1;
+  }
+  if (idx < 0) p->active_id = -1;
+  active_ = idx;
+}
+
+
+void Workspace::refresh_focused_geometry() {
+  Pane* p = pane_by_id(focused_pane_);
+  if (p && p->leaf && !p->content_rect.empty()) {
+    editor_x_ = p->content_rect.x;
+    editor_top_ = p->content_rect.y;
+    content_right_ = p->content_rect.right();
+  }
+}
+
+
+Rect Workspace::pane_divider_rect(const Pane& node) const {
+  if (node.leaf || node.full_rect.empty()) return {};
+  constexpr double kGap = 3.0;
+  if (node.split_h) {
+    const double y = node.full_rect.y + (node.full_rect.h - kGap) * node.ratio;
+    return Rect{node.full_rect.x, y, node.full_rect.w, kGap};
+  }
+  const double x = node.full_rect.x + (node.full_rect.w - kGap) * node.ratio;
+  return Rect{x, node.full_rect.y, kGap, node.full_rect.h};
+}
+
+
+int Workspace::pane_divider_at(double x, double y) const {
+  for (const Pane& p : panes_) {
+    if (p.leaf) continue;
+    const Rect d = pane_divider_rect(p);
+    if (d.empty()) continue;
+    if (x >= d.x - 4.0 && x <= d.right() + 4.0 && y >= d.y - 4.0 &&
+        y <= d.bottom() + 4.0)
+      return p.id;
+  }
+  return -1;
+}
+
+
+int Workspace::pane_at(double x, double y) const {
+  for (const Pane& p : panes_) {
+    if (!p.leaf) continue;
+    if (x >= p.full_rect.x && x < p.full_rect.right() && y >= p.full_rect.y &&
+        y < p.full_rect.bottom())
+      return p.id;
+  }
+  return -1;
+}
+
+
+void Workspace::layout_pane_node(int id, const Rect& rect) {
+  Pane* p = pane_by_id(id);
+  if (!p) return;
+  p->full_rect = rect;
+  if (!p->leaf) {
+    constexpr double kGap = 3.0;
+    const double ratio = std::clamp(p->ratio, 0.08, 0.92);
+    if (p->split_h) {
+      const double h0 = std::max(20.0, (rect.h - kGap) * ratio);
+      const double h1 = std::max(20.0, rect.h - kGap - h0);
+      layout_pane_node(p->child0, Rect{rect.x, rect.y, rect.w, h0});
+      layout_pane_node(p->child1, Rect{rect.x, rect.y + h0 + kGap, rect.w, h1});
+    } else {
+      const double w0 = std::max(40.0, (rect.w - kGap) * ratio);
+      const double w1 = std::max(40.0, rect.w - kGap - w0);
+      layout_pane_node(p->child0, Rect{rect.x, rect.y, w0, rect.h});
+      layout_pane_node(p->child1, Rect{rect.x + w0 + kGap, rect.y, w1, rect.h});
+    }
+    return;
+  }
+  const double tab_h_px = std::max(20.0, tab_h());
+  const double crumb_h = breadcrumb_h();
+  p->tab_rect = Rect{rect.x, rect.y, rect.w, std::min(tab_h_px, std::max(0.0, rect.h))};
+  p->crumb_rect = Rect{rect.x, p->tab_rect.bottom(), rect.w,
+                       std::min(crumb_h, std::max(0.0, rect.h - p->tab_rect.h))};
+  p->content_rect = Rect{rect.x, p->crumb_rect.bottom(), rect.w,
+                         std::max(0.0, rect.h - p->tab_rect.h - p->crumb_rect.h)};
+  p->tab_rows = 1;
+}
+
+
+void Workspace::layout_panes() {
+  ensure_pane_root();
+  Pane* root = pane_by_id(root_pane_);
+  if (!root) return;
+  // 若焦点窗格不是叶子（异常状态），回退到第一个叶子
+  if (Pane* fp = pane_by_id(focused_pane_); !fp || !fp->leaf) {
+    focused_pane_ = -1;
+    for (const Pane& p : panes_)
+      if (p.leaf) {
+        focused_pane_ = p.id;
+        break;
+      }
+  }
+  const Rect area = Rect{base_left_, base_top_, std::max(0.0, base_right_ - base_left_),
+                         std::max(0.0, work_bottom() - base_top_ - bottom_h_)};
+  layout_pane_node(root_pane_, area);
+  sync_active_from_pane();
+  refresh_focused_geometry();
+}
+
+
+void Workspace::focus_pane(int id, bool relayout) {
+  Pane* p = pane_by_id(id);
+  if (!p || !p->leaf) return;
+  if (focused_pane_ != id) {
+    focused_pane_ = id;
+    if (md_.visible()) md_.hide();
+    lsp_dirty_ = true;
+  }
+  sync_active_from_pane();
+  if (relayout)
+    layout_views();
+  else {
+    layout_panes();
+    full_repaint_ = true;
+  }
+  ensure_visible_deferred_tabs_loaded();
+}
+
+
+void Workspace::focus_pane_dir(int dx, int dy) {
+  const Pane* cur = pane_by_id(focused_pane_);
+  if (!cur || !cur->leaf) return;
+  const double cx = cur->full_rect.x + cur->full_rect.w * 0.5;
+  const double cy = cur->full_rect.y + cur->full_rect.h * 0.5;
+  int best_id = -1;
+  double best_score = 1e18;
+  for (const Pane& p : panes_) {
+    if (!p.leaf || p.id == cur->id) continue;
+    const double px = p.full_rect.x + p.full_rect.w * 0.5;
+    const double py = p.full_rect.y + p.full_rect.h * 0.5;
+    const double vx = px - cx;
+    const double vy = py - cy;
+    const double primary = dx != 0 ? vx * dx : vy * dy;
+    if (primary <= 1.0) continue;
+    const double ortho = dx != 0 ? std::abs(vy) : std::abs(vx);
+    const double score = primary + ortho * 2.5;
+    if (score < best_score) {
+      best_score = score;
+      best_id = p.id;
+    }
+  }
+  if (best_id >= 0) focus_pane(best_id, false);
+}
+
+
+void Workspace::split_focused_pane(bool split_h) {
+  ensure_pane_root();
+  Pane* target = pane_by_id(focused_pane_);
+  if (!target || !target->leaf) {
+    for (Pane& p : panes_)
+      if (p.leaf) {
+        target = &p;
+        break;
+      }
+  }
+  if (!target) return;
+  const int target_id = target->id;
+  const int parent_id = target->parent;
+  Pane leaf;
+  leaf.id = next_pane_id_++;
+  leaf.parent = 0;  // 稍后填内部节点 id
+  Pane internal;
+  internal.id = next_pane_id_++;
+  internal.parent = parent_id;
+  internal.leaf = false;
+  internal.split_h = split_h;
+  internal.ratio = 0.5;
+  internal.child0 = target_id;
+  internal.child1 = leaf.id;
+  leaf.parent = internal.id;
+  // 先更新父节点/根，再 push 避免引用失效
+  if (parent_id >= 0) {
+    if (Pane* parent = pane_by_id(parent_id)) {
+      if (parent->child0 == target_id) parent->child0 = internal.id;
+      if (parent->child1 == target_id) parent->child1 = internal.id;
+    }
+  } else {
+    root_pane_ = internal.id;
+  }
+  if (Pane* t = pane_by_id(target_id)) t->parent = internal.id;
+  panes_.push_back(leaf);
+  panes_.push_back(internal);
+  focused_pane_ = leaf.id;
+  active_ = -1;
+  layout_views();
+  ensure_visible_deferred_tabs_loaded();
+}
+
+
+void Workspace::close_pane_id(int pane_id) {
+  Pane* leaf = pane_by_id(pane_id);
+  if (!leaf || !leaf->leaf || panes_.size() <= 1) return;
+  if (leaf->parent < 0) return;
+  const int leaf_id = leaf->id;
+  const int parent_id = leaf->parent;
+  Pane* parent = pane_by_id(parent_id);
+  if (!parent) return;
+  const int sibling_id = parent->child0 == leaf_id ? parent->child1 : parent->child0;
+  Pane* sibling = pane_by_id(sibling_id);
+  if (!sibling) return;
+  // 把待关闭窗格里的标签移到兄弟窗格，避免丢失文件
+  if (sibling->leaf && !leaf->tab_ids.empty()) {
+    for (int id : leaf->tab_ids) {
+      if (std::find(sibling->tab_ids.begin(), sibling->tab_ids.end(), id) ==
+          sibling->tab_ids.end())
+        sibling->tab_ids.push_back(id);
+    }
+    if (sibling->active_id < 0) sibling->active_id = leaf->active_id;
+  }
+  const int grand = parent->parent;
+  if (grand >= 0) {
+    if (Pane* gp = pane_by_id(grand)) {
+      if (gp->child0 == parent_id) gp->child0 = sibling_id;
+      if (gp->child1 == parent_id) gp->child1 = sibling_id;
+    }
+  } else {
+    root_pane_ = sibling_id;
+  }
+  sibling->parent = grand;
+  // 删除 leaf 与 parent 两个节点
+  panes_.erase(std::remove_if(panes_.begin(), panes_.end(),
+                              [&](const Pane& p) { return p.id == leaf_id || p.id == parent_id; }),
+               panes_.end());
+  if (focused_pane_ == leaf_id || pane_by_id(focused_pane_) == nullptr) focused_pane_ = sibling_id;
+  if (Pane* fp = pane_by_id(focused_pane_); fp && fp->leaf && fp->active_id < 0 &&
+      !fp->tab_ids.empty())
+    fp->active_id = fp->tab_ids.back();
+}
+
+
+void Workspace::close_focused_pane() {
+  close_pane_id(focused_pane_);
+  if (pane_by_id(focused_pane_) == nullptr) {
+    for (const Pane& p : panes_)
+      if (p.leaf) {
+        focused_pane_ = p.id;
+        break;
+      }
+  }
+  if (focused_pane_ >= 0)
+    if (Pane* fp = pane_by_id(focused_pane_); fp && fp->active_id < 0 && !fp->tab_ids.empty())
+      fp->active_id = fp->tab_ids.back();
+  sync_active_from_pane();
+  layout_views();
+  ensure_visible_deferred_tabs_loaded();
+}
+
+
+void Workspace::split_tab_drop_to_pane(int dragged_tab, int target_pane) {
+  if (dragged_tab < 0 || dragged_tab >= static_cast<int>(tabs_.size())) return;
+  Pane* target = pane_by_id(target_pane);
+  if (!target || !target->leaf) return;
+  const int moved_id = tabs_[static_cast<size_t>(dragged_tab)].id;
+  const int old_pane = pane_of_tab(dragged_tab);
+  if (old_pane >= 0 && old_pane != target_pane) {
+    if (Pane* op = pane_by_id(old_pane)) {
+      op->tab_ids.erase(std::remove(op->tab_ids.begin(), op->tab_ids.end(), moved_id),
+                        op->tab_ids.end());
+      if (op->active_id == moved_id)
+        op->active_id = op->tab_ids.empty() ? -1 : op->tab_ids.back();
+    }
+  }
+  if (std::find(target->tab_ids.begin(), target->tab_ids.end(), moved_id) ==
+      target->tab_ids.end())
+    target->tab_ids.push_back(moved_id);
+  target->active_id = moved_id;
+  focused_pane_ = target_pane;
+  sync_active_from_pane();
+  layout_views();
+}
+
+
+void Workspace::open_file_in_pane(const std::string& path, int pane_id) {
+  Pane* p = pane_by_id(pane_id);
+  if (!p || !p->leaf) return;
+  const std::string want = ws_abs(path);
+  for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) {
+    Tab& t = tabs_[static_cast<size_t>(i)];
+    if (t.is_virtual() || !t.doc || t.doc->path().empty()) continue;
+    if (ws_same(ws_abs(t.doc->path()), want)) {
+      split_tab_drop_to_pane(i, pane_id);
+      set_focus(FocusArea::Editor);
+      return;
+    }
+  }
+  focused_pane_ = pane_id;
+  sync_active_from_pane();
+  open_or_focus_ui(path, false);
+  set_focus(FocusArea::Editor);
+}
+
+
+Workspace::Tab* Workspace::pane_active_tab(const Pane& pane, int* index_out) {
+  if (!pane.leaf) return nullptr;
+  int idx = tab_index_for_id(pane.active_id);
+  if (idx < 0 && !pane.tab_ids.empty()) idx = tab_index_for_id(pane.tab_ids.front());
   if (idx < 0 || idx >= static_cast<int>(tabs_.size())) return nullptr;
   if (index_out) *index_out = idx;
   return &tabs_[static_cast<size_t>(idx)];
 }
 
 
-void Workspace::toggle_split() {
-  if (split_tab_ >= 0) {
-    split_tab_ = -1;
-    split_h_ = false;
-    focus_right_ = false;
-    layout_views();
-    return;
+Workspace::Tab* Workspace::pane_tab_at(double x, double y, int* index_out) {
+  if (panes_.empty()) {
+    if (active_ < 0 || active_ >= static_cast<int>(tabs_.size())) return nullptr;
+    if (index_out) *index_out = active_;
+    return &tabs_[static_cast<size_t>(active_)];
   }
-  if (tabs_.size() < 2) {
-    notify("至少打开两个文件才能分屏");
-    return;
+  const int pane_id = pane_at(x, y);
+  if (pane_id < 0 && (w_ <= 0 || h_ <= 0)) {
+    if (active_ < 0 || active_ >= static_cast<int>(tabs_.size())) return nullptr;
+    if (index_out) *index_out = active_;
+    return &tabs_[static_cast<size_t>(active_)];
   }
-  split_tab_ = (active_ + 1) % static_cast<int>(tabs_.size());
-  focus_right_ = false;
-  layout_views();
-  ensure_visible_deferred_tabs_loaded();
+  if (pane_id >= 0) {
+    Pane* p = pane_by_id(pane_id);
+    if (!p) return nullptr;
+    int idx = -1;
+    Tab* t = pane_active_tab(*p, &idx);
+    if (!t) return nullptr;
+    if (p->full_rect.empty() || x < p->content_rect.x || x >= p->content_rect.right() ||
+        y < p->content_rect.y || y >= p->content_rect.bottom())
+      return nullptr;
+    if (index_out) *index_out = idx;
+    return t;
+  }
+  return nullptr;
 }
+
+
+void Workspace::toggle_split() { split_focused_pane(false); }
 
 
 void Workspace::toggle_sidebar_right() {
@@ -2564,34 +3143,35 @@ void Workspace::toggle_panel_right() {
 }
 
 
+void Workspace::toggle_split_down() { split_focused_pane(true); }
+
+
 void Workspace::swap_groups() {
-  if (!split_on() || tabs_.size() < 2) return;
-  std::swap(tabs_[static_cast<size_t>(active_)], tabs_[static_cast<size_t>(split_tab_)]);
-  layout_views();
-}
-
-
-void Workspace::toggle_split_down() {
-  if (split_tab_ >= 0 && split_h_) {
-    split_tab_ = -1;
-    split_h_ = false;
-    focus_right_ = false;
-    layout_views();
-    return;
+  // 兼容旧菜单：把当前窗格的活动标签与下一个窗格的活动标签互换
+  Pane* cur = pane_by_id(focused_pane_);
+  if (!cur || !cur->leaf) return;
+  const Pane* next = nullptr;
+  for (const Pane& p : panes_) {
+    if (!p.leaf || p.id == cur->id) continue;
+    next = &p;
+    break;
   }
-  if (tabs_.size() < 2) {
-    notify("至少打开两个文件才能分屏");
-    return;
-  }
-  if (split_tab_ < 0) split_tab_ = (active_ + 1) % static_cast<int>(tabs_.size());
-  split_h_ = true;
-  focus_right_ = false;
+  if (!next) return;
+  const int cur_idx = tab_index_for_id(cur->active_id);
+  int next_idx = -1;
+  Pane* next_mut = pane_by_id(next->id);
+  if (!next_mut) return;
+  next_idx = tab_index_for_id(next_mut->active_id);
+  if (cur_idx < 0 || next_idx < 0) return;
+  std::swap(tabs_[static_cast<size_t>(cur_idx)], tabs_[static_cast<size_t>(next_idx)]);
+  std::swap(cur->active_id, next_mut->active_id);
+  sync_active_from_pane();
   layout_views();
-  ensure_visible_deferred_tabs_loaded();
 }
 
 
 void Workspace::init_tab_from_document(Tab& t, core::Document doc) {
+  if (t.id == 0) t.id = next_tab_id_++;
   doc.set_vfs(vfs_);
   if (!doc.path().empty() && !root_dir_.empty()) {
     const std::string hdir = file_history_dir(doc.path());
@@ -2614,6 +3194,7 @@ void Workspace::init_tab_from_document(Tab& t, core::Document doc) {
 
 
 void Workspace::add_tab(core::Document doc, bool preview) {
+  ensure_pane_root();
   Tab t;
   init_tab_from_document(t, std::move(doc));
   t.preview = preview;
@@ -2621,14 +3202,31 @@ void Workspace::add_tab(core::Document doc, bool preview) {
   if (preview) {
     for (size_t i = 0; i < tabs_.size(); ++i) {
       if (tabs_[i].preview) {
+        const int old_id = tabs_[i].id;
+        const int owner = pane_of_tab_id(old_id);
+        t.id = old_id;
         tabs_[i] = std::move(t);
+        if (Pane* p = pane_by_id(owner)) {
+          focused_pane_ = p->id;
+          p->active_id = old_id;
+        }
         active_ = static_cast<int>(i);
         return;
       }
     }
   }
   tabs_.push_back(std::move(t));
-  active_ = static_cast<int>(tabs_.size()) - 1;
+  const int idx = static_cast<int>(tabs_.size()) - 1;
+  const int new_id = tabs_.back().id;
+  Pane* fp = pane_by_id(focused_pane_);
+  if (!fp || !fp->leaf) {
+    focused_pane_ = root_pane_;
+    fp = pane_by_id(focused_pane_);
+  }
+  if (!fp) return;
+  fp->tab_ids.push_back(new_id);
+  fp->active_id = new_id;
+  active_ = idx;
 }
 
 
@@ -2715,13 +3313,7 @@ void Workspace::open_image_browser(const std::string& folder) {
     if (!tabs_[i].content || tabs_[i].content->kind() != TabKind::ImageBrowser ||
         tabs_[i].content->key() != key)
       continue;
-    const int idx = static_cast<int>(i);
-    if (split_on() && split_tab_ == idx) {
-      focus_right_ = true;
-    } else {
-      active_ = idx;
-      focus_right_ = false;
-    }
+    focus_tab(static_cast<int>(i));
     set_focus(FocusArea::Editor);
     layout_views();
     return;
@@ -2837,7 +3429,7 @@ void Workspace::open_path(const std::string& path, bool preview) {
   ensure_root(path);
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (ws_same(tabs_[i].doc->path(), path)) {
-      active_ = static_cast<int>(i);
+      focus_tab(static_cast<int>(i));
       if (!preview) tabs_[i].preview = false;
       return;
     }
@@ -2905,7 +3497,7 @@ void Workspace::open_or_focus(const std::string& path, bool preview) {
   settings_.close();
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (ws_same(tabs_[i].doc->path(), path)) {
-      active_ = static_cast<int>(i);
+      focus_tab(static_cast<int>(i));
       // 从文件树单击是预览，走命令面板/跳转之类打开则把预览标签转正
       if (!preview) tabs_[i].preview = false;
       ensure_visible_deferred_tabs_loaded();
@@ -2919,7 +3511,7 @@ void Workspace::open_preloaded_file(RemoteFilePrefetch file, bool preview) {
   const std::string& path = file.path;
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (ws_same(tabs_[i].doc->path(), path)) {
-      active_ = static_cast<int>(i);
+      focus_tab(static_cast<int>(i));
       if (!preview) tabs_[i].preview = false;
       ensure_visible_deferred_tabs_loaded();
       return;
@@ -3003,7 +3595,7 @@ void Workspace::open_or_focus_ui(const std::string& path, bool preview) {
   settings_.close();
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (ws_same(tabs_[i].doc->path(), path)) {
-      active_ = static_cast<int>(i);
+      focus_tab(static_cast<int>(i));
       if (!preview) tabs_[i].preview = false;
       ensure_visible_deferred_tabs_loaded();
       return;
@@ -3053,8 +3645,13 @@ void Workspace::new_blank() {
 
 
 void Workspace::close_active() {
-  int i = split_on() && focus_right_ ? split_tab_ : active_;
-  if (i < 0 || i >= static_cast<int>(tabs_.size())) return;
+  int i = active_;
+  if (i < 0 || i >= static_cast<int>(tabs_.size())) {
+    if (split_on() && pane_by_id(focused_pane_) && pane_by_id(focused_pane_)->leaf &&
+        pane_by_id(focused_pane_)->tab_ids.empty())
+      close_focused_pane();
+    return;
+  }
   // 固定标签按 Ctrl+W 不关，改关它右边第一个没固定的（没有就找左边）
   if (tabs_[static_cast<size_t>(i)].pinned) {
     int next = -1;
@@ -3115,6 +3712,7 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
   idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
   bool closed_settings = false;
   bool discarded_unsaved = false;
+  std::vector<int> closed_ids;
   for (size_t k = idxs.size(); k-- > 0;) {
     const int i = idxs[k];
     if (i < 0 || i >= static_cast<int>(tabs_.size())) continue;
@@ -3125,23 +3723,52 @@ void Workspace::do_close_tabs(std::vector<int> idxs) {
       closed_paths_.push_back(p);
       if (closed_paths_.size() > 20) closed_paths_.erase(closed_paths_.begin());
     }
-    // 右组的下标跟着前移；关掉的正好是右组那格就把分屏收掉
-    if (split_tab_ == i)
-      split_tab_ = -1;
-    else if (split_tab_ > i)
-      --split_tab_;
+    closed_ids.push_back(tabs_[static_cast<size_t>(i)].id);
     tabs_.erase(tabs_.begin() + i);
   }
-  if (closed_settings && find_settings_tab() < 0) settings_.close();
-  if (tabs_.empty())
-    active_ = -1;
-  else
-    active_ = std::clamp(active_, 0, static_cast<int>(tabs_.size()) - 1);
-  // 只剩一组（或两组指向同一个标签）就没必要分屏了
-  if (split_tab_ >= static_cast<int>(tabs_.size()) || split_tab_ == active_) {
-    split_tab_ = -1;
-    focus_right_ = false;
+  // 从各窗格的标签列表里删除被关掉的标签，并选择同窗格相邻标签作为新的活动标签。
+  for (Pane& p : panes_) {
+    if (!p.leaf) continue;
+    bool active_closed = false;
+    for (const int id : closed_ids)
+      if (p.active_id == id) active_closed = true;
+    int active_pos = 0;
+    for (int i = 0; i < static_cast<int>(p.tab_ids.size()); ++i)
+      if (p.tab_ids[static_cast<size_t>(i)] == p.active_id) active_pos = i;
+    p.tab_ids.erase(std::remove_if(p.tab_ids.begin(), p.tab_ids.end(),
+                                   [&](int id) {
+                                     return std::find(closed_ids.begin(), closed_ids.end(), id) !=
+                                            closed_ids.end();
+                                   }),
+                    p.tab_ids.end());
+    if (p.tab_ids.empty()) {
+      p.active_id = -1;
+    } else if (active_closed || tab_index_for_id(p.active_id) < 0) {
+      p.active_id = p.tab_ids[static_cast<size_t>(
+          std::clamp(active_pos, 0, static_cast<int>(p.tab_ids.size()) - 1))];
+    }
   }
+  if (closed_settings && find_settings_tab() < 0) settings_.close();
+  ensure_pane_root();
+  // 关闭标签后变空的窗格自动收起（保留至少一个窗格；主动分屏创建的空窗格仍保留）。
+  bool removed_empty = true;
+  while (removed_empty && pane_count() > 1) {
+    removed_empty = false;
+    std::vector<int> empty_ids;
+    for (const Pane& p : panes_)
+      if (p.leaf && p.tab_ids.empty()) empty_ids.push_back(p.id);
+    for (int id : empty_ids) close_pane_id(id);
+    if (!empty_ids.empty()) removed_empty = true;
+  }
+  if (pane_by_id(focused_pane_) == nullptr) {
+    focused_pane_ = -1;
+    for (const Pane& p : panes_)
+      if (p.leaf) {
+        focused_pane_ = p.id;
+        break;
+      }
+  }
+  sync_active_from_pane();
   layout_views();
   ensure_visible_deferred_tabs_loaded();
   // 丢弃了未保存的标签：立刻重写会话/快照，别让恢复数据在下一次启动复活它们。
@@ -3155,7 +3782,7 @@ void Workspace::save_then_close(std::vector<int> idxs) {
     Tab& t = tabs_[static_cast<size_t>(i)];
     if (!t.doc->dirty()) continue;
     if (t.doc->path().empty()) {  // 未命名：保存完成后才继续，取消或失败都保留标签
-      active_ = i;
+      focus_tab(i);
       show_save_dialog([this, idxs](bool saved) {
         if (saved) save_then_close(idxs);
       });
@@ -3169,8 +3796,15 @@ void Workspace::save_then_close(std::vector<int> idxs) {
 
 
 void Workspace::next_tab() {
-  if (tabs_.size() < 2) return;
-  active_ = (active_ + 1) % static_cast<int>(tabs_.size());
+  Pane* p = pane_by_id(focused_pane_);
+  if (!p || !p->leaf || p->tab_ids.size() < 2) return;
+  int pos = 0;
+  for (int i = 0; i < static_cast<int>(p->tab_ids.size()); ++i)
+    if (p->tab_ids[static_cast<size_t>(i)] == p->active_id) pos = i;
+  pos = (pos + 1) % static_cast<int>(p->tab_ids.size());
+  const int idx = tab_index_for_id(p->tab_ids[static_cast<size_t>(pos)]);
+  if (idx < 0) return;
+  focus_tab(idx);
   if (active() && active()->is_settings())
     settings_.open();
   else if (!any_settings_visible())
@@ -3181,8 +3815,16 @@ void Workspace::next_tab() {
 
 
 void Workspace::prev_tab() {
-  if (tabs_.size() < 2) return;
-  active_ = (active_ - 1 + static_cast<int>(tabs_.size())) % static_cast<int>(tabs_.size());
+  Pane* p = pane_by_id(focused_pane_);
+  if (!p || !p->leaf || p->tab_ids.size() < 2) return;
+  int pos = 0;
+  for (int i = 0; i < static_cast<int>(p->tab_ids.size()); ++i)
+    if (p->tab_ids[static_cast<size_t>(i)] == p->active_id) pos = i;
+  pos = (pos - 1 + static_cast<int>(p->tab_ids.size())) %
+        static_cast<int>(p->tab_ids.size());
+  const int idx = tab_index_for_id(p->tab_ids[static_cast<size_t>(pos)]);
+  if (idx < 0) return;
+  focus_tab(idx);
   if (active() && active()->is_settings())
     settings_.open();
   else if (!any_settings_visible())
@@ -3359,6 +4001,48 @@ void Workspace::show_save_dialog(std::function<void(bool)> done) {
 }
 
 
+void Workspace::prompt_open_by_path() {
+  prompt_.open("按路径打开文件", "", [this](const std::string& input) {
+    std::string p = input;
+    while (!p.empty() && (p.front() == ' ' || p.front() == '\t')) p.erase(p.begin());
+    while (!p.empty() && (p.back() == ' ' || p.back() == '\t' || p.back() == '\r' ||
+                          p.back() == '\n'))
+      p.pop_back();
+    if (p.size() >= 2 && ((p.front() == '"' && p.back() == '"') ||
+                          (p.front() == '\'' && p.back() == '\'')))
+      p = p.substr(1, p.size() - 2);
+    if (p.empty()) return;
+    if (p[0] == '~' && (p.size() == 1 || p[1] == '/' || p[1] == '\\')) {
+      const std::string home = vfs_ref().home_dir();
+      if (!home.empty()) p = home + p.substr(1);
+    }
+    std::string base = root_dir_;
+    if (base.empty()) {
+      if (const Tab* at = active(); at && at->doc && !at->doc->path().empty()) {
+        const size_t slash = at->doc->path().find_last_of("/\\");
+        if (slash != std::string::npos) base = at->doc->path().substr(0, slash);
+      }
+    }
+    if (base.empty()) {
+      std::error_code ec;
+      base = core::from_path(std::filesystem::current_path(ec));
+    }
+    const std::string resolved = vfs_ref().normalize_path(p, base);
+    const core::FileStat st = ws_stat(resolved);
+    if (!st.exists) {
+      notify("找不到路径：" + resolved);
+      return;
+    }
+    if (st.is_dir) {
+      open_folder(resolved);
+      return;
+    }
+    open_or_focus_ui(resolved, false);
+    if (!zen_ && sidebar_open_ && side_tab_ == SideTab::Explorer) sidebar_.reveal(resolved);
+  });
+}
+
+
 void Workspace::show_open_folder() {
   // VS Code 在 Windows 上就是系统文件夹选择器；远端模式或未注入原生对话框时用自绘对话框。
   if (!is_remote() && pick_folder) {
@@ -3531,6 +4215,7 @@ void Workspace::apply_open_folder_prefetched_impl(const std::string& path,
   // 否则文件树换了、编辑器里还留着上一个项目的文件。
   close_lsp_document();
   tabs_.clear();
+  reset_panes();
   settings_.close();
   active_ = -1;
   split_tab_ = -1;
@@ -3942,22 +4627,26 @@ void Workspace::show_recent() {
 
 void Workspace::open_to_side(int idx) {
   if (idx < 0 || idx >= static_cast<int>(tabs_.size())) return;
-  if (!split_on() && tabs_.size() < 2) {
-    notify("至少打开两个文件才能分屏");
+  const int src = pane_of_tab(idx);
+  if (src < 0) return;
+  Pane* p = pane_by_id(src);
+  if (!p || !p->leaf) return;
+  const int moved_id = tabs_[static_cast<size_t>(idx)].id;
+  // 源窗格还有其它标签时，拆出右侧空窗格并把它移过去；只有一个标签时同样拆出右侧并移动标签。
+  if (p->tab_ids.size() > 1) {
+    focused_pane_ = src;
+    sync_active_from_pane();
+    split_focused_pane(false);  // 新空窗格成为焦点
+    const int new_pane = focused_pane_;
+    split_tab_drop_to_pane(idx, new_pane);
+    (void)moved_id;
     return;
   }
-  // 目标标签放右边；它本来是当前标签就换个标签留在左边
-  if (idx == active_) {
-    for (int i = 0; i < static_cast<int>(tabs_.size()); ++i)
-      if (i != idx) {
-        active_ = i;
-        break;
-      }
-  }
-  split_tab_ = idx;
-  focus_right_ = true;
-  lsp_dirty_ = true;
-  layout_views();
+  focused_pane_ = src;
+  sync_active_from_pane();
+  split_focused_pane(false);
+  const int new_pane = focused_pane_;
+  split_tab_drop_to_pane(idx, new_pane);
 }
 
 
@@ -4031,11 +4720,14 @@ bool Workspace::dirty() const {
 
 
 bool Workspace::animating() const {
-  if (const Tab* t = active(); t && t->content && t->content->animating()) return true;
-  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
-    const Tab& st = tabs_[static_cast<size_t>(split_tab_)];
-    if (st.content && st.content->animating()) return true;
+  for (const Pane& p : panes_) {
+    if (!p.leaf) continue;
+    const int idx = tab_index_for_id(p.active_id);
+    if (idx >= 0 && tabs_[static_cast<size_t>(idx)].content &&
+        tabs_[static_cast<size_t>(idx)].content->animating())
+      return true;
   }
+  if (const Tab* t = active(); t && t->content && t->content->animating()) return true;
   if (sidebar_open_ && !zen_) {
     if (side_tab_ == SideTab::Explorer && sidebar_.animating()) return true;
     if (side_tab_ == SideTab::Search && search_view_.animating()) return true;
@@ -4052,9 +4744,11 @@ bool Workspace::animating() const {
 
 void Workspace::set_anim_dt_ms(double dt_ms) {
   if (Tab* t = active(); t && t->content) t->content->set_anim_dt_ms(dt_ms);
-  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
-    Tab& st = tabs_[static_cast<size_t>(split_tab_)];
-    if (st.content) st.content->set_anim_dt_ms(dt_ms);
+  for (const Pane& p : panes_) {
+    if (!p.leaf) continue;
+    const int idx = tab_index_for_id(p.active_id);
+    if (idx >= 0 && tabs_[static_cast<size_t>(idx)].content)
+      tabs_[static_cast<size_t>(idx)].content->set_anim_dt_ms(dt_ms);
   }
   if (sidebar_open_ && !zen_) {
     if (side_tab_ == SideTab::Explorer) sidebar_.set_anim_dt_ms(dt_ms);
@@ -4072,13 +4766,14 @@ void Workspace::set_anim_dt_ms(double dt_ms) {
 
 bool Workspace::needs_highlight() const {
   if (md_.visible()) return false;
-  if (const Tab* t = active())
-    if (t->content && t->content->kind() == TabKind::Editor && t->view->needs_highlight())
-      return true;
-  if (split_on() && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size())) {
-    const Tab& rt = tabs_[static_cast<size_t>(split_tab_)];
-    if (rt.content && rt.content->kind() == TabKind::Editor && rt.view->needs_highlight())
-      return true;
+  for (const Pane& p : panes_) {
+    if (!p.leaf) continue;
+    const int idx = tab_index_for_id(p.active_id);
+    if (idx >= 0) {
+      const Tab& t = tabs_[static_cast<size_t>(idx)];
+      if (t.content && t.content->kind() == TabKind::Editor && t.view->needs_highlight())
+        return true;
+    }
   }
   return false;
 }
@@ -4252,7 +4947,13 @@ Workspace::RemoteFolderPrefetch Workspace::prefetch_remote_folder(
 
 void Workspace::ensure_visible_deferred_tabs_loaded() {
   if (!is_remote()) return;
-  const int indices[2] = {active_, split_on() ? split_tab_ : -1};
+  std::vector<int> indices;
+  if (active_ >= 0) indices.push_back(active_);
+  for (const Pane& p : panes_) {
+    if (!p.leaf) continue;
+    const int idx = tab_index_for_id(p.active_id);
+    if (idx >= 0) indices.push_back(idx);
+  }
   for (int idx : indices) {
     if (idx < 0 || idx >= static_cast<int>(tabs_.size())) continue;
     Tab& t = tabs_[static_cast<size_t>(idx)];

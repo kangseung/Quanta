@@ -70,9 +70,10 @@ class Sidebar {
     focused_ = f;
     ++ui_rev_;
   }
-  /// 头部右侧的四个小按钮：新建文件 / 新建文件夹 / 刷新 / 全部折叠。
+  /// 头部右侧的五个小按钮：新建文件 / 新建文件夹 / 刷新 / 按路径打开文件 / 全部折叠。
   void set_actions(std::function<void()> new_file, std::function<void()> new_folder,
-                   std::function<void()> refresh, std::function<void()> collapse_all);
+                   std::function<void()> refresh, std::function<void()> open_by_path,
+                   std::function<void()> collapse_all);
   void set_empty_actions(std::function<void()> open_folder, std::function<void()> open_remote);
   /// 收起所有展开的目录。
   void collapse_all();
@@ -153,9 +154,10 @@ class Sidebar {
   std::map<std::string, char> marks_;
   std::map<std::string, char> file_marks_;
   std::map<std::string, char> dir_marks_;
-  std::function<void()> act_new_file_, act_new_folder_, act_refresh_, act_collapse_;
+  std::function<void()> act_new_file_, act_new_folder_, act_refresh_, act_open_path_,
+      act_collapse_;
   std::function<void()> act_open_folder_, act_open_remote_;
-  Rect action_boxes_[4];
+  Rect action_boxes_[5];
   Rect empty_open_box_, empty_remote_box_;
   int hot_action_ = -1;
   int hot_empty_ = -1;

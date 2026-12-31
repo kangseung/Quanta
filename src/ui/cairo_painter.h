@@ -30,6 +30,8 @@ class CairoPainter : public Painter {
 
   int width() const override { return w_; }
   int height() const override { return h_; }
+  /// 窗口缩放/换缓冲时复用 painter：只替换 cairo_t 与尺寸，保留已创建的 scaled_font 与字形缓存。
+  void retarget(cairo_t* cr, int width, int height);
   double pixel_scale() const override;
 
   void save() override;

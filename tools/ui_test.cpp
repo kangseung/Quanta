@@ -4371,6 +4371,26 @@ void test_spyder_default_theme() {
   check(ui::find_theme("Quanta Light") != nullptr && ui::find_theme("Monokai") != nullptr &&
             ui::find_theme("Solarized Dark") != nullptr,
         "Spyder 之后仍保留 Quanta Light / Monokai / Solarized 等主题");
+  const char* extra_themes[] = {"Monokai Pro", "Monokai Pro Light", "One Dark Pro",
+                                "One Light Pro", "Dracula", "Alucard", "Catppuccin Latte",
+                                "Catppuccin Frappé", "Catppuccin Macchiato", "Catppuccin Mocha",
+                                "Gruvbox Dark", "Gruvbox Light", "Nord", "GitHub Light",
+                                "GitHub Dark", "GitHub Dark Dimmed",
+                                "GitHub Dark High Contrast", "GitHub Light Colorblind"};
+  bool all_present = true;
+  for (const char* name : extra_themes)
+    if (!ui::find_theme(name)) all_present = false;
+  check(all_present && list.size() >= 32,
+        "新增 Monokai Pro / One Dark / Dracula / Catppuccin / Gruvbox / Nord / GitHub 等主题");
+  bool has_group = true;
+  for (const auto& e : list)
+    if (!e.group || !*e.group) has_group = false;
+  check(has_group, "每套内置主题都归属主题菜单分组");
+  check(ui::is_light_theme(ui::resolve_theme("Catppuccin Latte")) &&
+            !ui::is_light_theme(ui::resolve_theme("Catppuccin Mocha")) &&
+            ui::is_light_theme(ui::resolve_theme("GitHub Light")) &&
+            !ui::is_light_theme(ui::resolve_theme("GitHub Dark")),
+        "Catppuccin/GitHub 主题正确区分 Light 与 Dark 版本");
 }
 
 void test_terminal_powerline_and_shade_colors() {

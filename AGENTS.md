@@ -114,7 +114,7 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 
 1. `src/ui/themes/builtin.h` 声明工厂；
 2. 新建 `src/ui/themes/xxx.cpp`，照着 `monokai.cpp` 填 20 来个颜色；
-3. `src/ui/themes/themes.cpp` 的表里加一行；
+3. `src/ui/themes/themes.cpp` 的表里加一行 `{"Name", &factory, "Group"}`（Group 决定主题菜单分组）；
 4. `CMakeLists.txt` 加一行。
 
 主题通过 `ui::resolve_theme(name)` 取；`settings.json` 里存的就是名字，改名会让老配置回落到默认。
@@ -156,7 +156,7 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
 - 一个提交一个逻辑变更；格式化、重排、重命名分开提交。
 - 提交前 `git status` / `git diff --stat` 逐个看，`build/`、`*.log`、临时截图不进仓库。
 - 改完跑一次 `cmake --build build -j"$(nproc)"`，确认 `[100%] Built target quanta`。
-- **每次发版（打 `vX.Y.Z` tag）前必须在 `CHANGELOG.md` 顶部新增同名小节，写清本次版本更名的简要说明**；
+- **每次发版（打 `vX.Y.Z` tag）前必须在 `CHANGELOG.md` 顶部新增同名小节，写清本次版本更名的简要说明；同时更新 `docs/FEATURES.md` 顶部版本号与「最近更新」小节（CI 会校验该文档含当前 tag）**；
   `.github/workflows/build.yml` 的 `release` job 必须从 `CHANGELOG.md` 提取该小节并用 `gh release create --notes-file`
   发布到 GitHub Release 页面，不得只用 `--generate-notes` 或空说明；缺少当前 tag 的说明时发布步骤必须失败。
 
@@ -195,7 +195,7 @@ print('关键字色', cnt((249,38,114)))                        # Monokai 关键
   共享子任务/嵌套 parallel 明确报错；没有并行宿主时顺序执行并提示）、`inputs`
   （promptString/pickString）和 `options.envFile`；launch.json 也支持 `envFile`。
   `compound` 调试还没做。并行任务使用 Workspace::process_host_factory 注入的宿主。
-- 编辑器分组不支持拖拽重排，没有并排比较视图。
+- 编辑器支持可嵌套窗格树（独立标签组/空窗格/拖标签或文件入窗格/拖分割线），暂不支持把标签拖出为独立窗口或并排比较视图。
 - 批量编辑（全部替换/多光标）已走 Document::apply_edits，一次重建行索引、一步撤销；
   查找高亮按命中表二分到可见行。语法高亮按行首状态增量重扫（编辑后从脏行扫到状态
   稳定点，括号深度也增量更新）；只有版本跳变/批量编辑/找不到稳定点才全量回退，大文件

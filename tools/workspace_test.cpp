@@ -661,25 +661,52 @@ void test_split_recovery(const fs::path& root) {
   };
   {
     ui::Workspace workspace(ui::Theme{});
+    workspace.set_metrics(8, 16, 20, 15);
+    workspace.resize(1280, 860);
     workspace.open_path(first.string());
     workspace.open_or_focus(second.string());
     workspace.key(split());
+    check(workspace.pane_count() == 2, "Ctrl+\\ 无需额外文件即可创建新空窗格");
+    PositionPainter before;
+    workspace.draw(before);
+    double tx = -1, ty = -1;
+    for (const auto& e : before.entries) {
+      if (e.text.find("split-b.cpp") != std::string::npos && e.baseline < 80) {
+        tx = e.x + 4;
+        ty = e.baseline - 5;
+        break;
+      }
+    }
+    check(tx > 0, "分屏后可定位待拖入右窗格的标签");
+    if (tx > 0) {
+      workspace.mouse_down(tx, ty, false);
+      workspace.mouse_move(900, 400);
+      workspace.mouse_up(900, 400);
+    }
+    check(workspace.pane_count() == 2, "拖标签进空窗格后仍保持两窗格");
     workspace.save_settings();
   }
   std::string state_path;
   {
     ui::Workspace workspace(ui::Theme{});
+    workspace.set_metrics(8, 16, 20, 15);
+    workspace.resize(1280, 860);
     workspace.open_folder(root.string());
     workspace.restore_session();
-    workspace.save_settings();
+    check(workspace.pane_count() == 2 && workspace.tab_count() == 2,
+          "会话恢复嵌套窗格与各自标签组");
     state_path = workspace.state_file_path();
-    check(read_file(core::io_path(state_path)).find("\"split\":0") != std::string::npos,
-          "会话恢复分屏组");
-    workspace.key(split());
+    workspace.key(split());  // Ctrl+\\ 继续拆分当前窗格
+    check(workspace.pane_count() == 3, "分屏中可继续嵌套拆分");
+    ui::KeyEvent close;
+    close.ctrl = true;
+    close.code = 'w';
+    workspace.key(close);  // 关闭空标签后变空的新窗格自动收起
+    check(workspace.pane_count() == 2, "关闭最后一个标签后空窗格自动收起");
     workspace.save_settings();
   }
-  check(read_file(core::io_path(state_path)).find("\"split\":-1") != std::string::npos,
-        "恢复后的分屏可以正常关闭");
+  check(read_file(core::io_path(state_path)).find("\"panes\"") != std::string::npos,
+        "状态文件持久化窗格树结构");
 }
 
 void test_scroll_recovery(const fs::path& root) {
@@ -8716,6 +8743,22 @@ void test_top_menu_commands(const fs::path& root) {
   check(clipboard.value == content, "菜单全选范围可完整复制");
   check(click("转到") && click("转到行…") && shown("跳转到行"), "顶部转到菜单打开转到行");
   workspace.key(escape);
+  check(click("视图") && !shown("Monokai"), "主题菜单已从视图菜单拆出");
+  workspace.key(escape);
+  check(click("主题") && shown("Monokai") && shown("Monokai Pro") && shown("One Dark Pro") &&
+            shown("Dracula") && shown("Catppuccin Mocha") && shown("Gruvbox Dark"),
+        "顶部主题菜单独立列出主题并按家族分组");
+  for (int i = 0; i < 30; ++i) workspace.scroll_at(600.0, 500.0, 1.0);
+  PositionPainter theme_bottom;
+  workspace.draw(theme_bottom);
+  const auto theme_bottom_has = [&](std::string_view needle) {
+    return std::any_of(theme_bottom.entries.begin(), theme_bottom.entries.end(),
+                       [&](const auto& e) { return e.text.find(needle) != std::string::npos; });
+  };
+  check(theme_bottom_has("Nord") && theme_bottom_has("GitHub Dark Dimmed") &&
+            theme_bottom_has("GitHub Light High Contrast") && theme_bottom_has("Solarized Light"),
+        "主题菜单可滚动浏览到 Nord/GitHub/Solarized 分组");
+  workspace.key(escape);
   check(click("视图") && click("命令面板") && shown("命令"), "顶部视图菜单打开命令面板");
   workspace.key(escape);
   check(click("视图") && shown("输出面板") && shown("清空输出") &&
@@ -8795,7 +8838,20 @@ void test_top_menu_commands(const fs::path& root) {
   const int terminals = workspace.term_tab_count();
   check(click("终端", true) && click("新建终端") && workspace.term_tab_count() == terminals + 1,
         "顶部终端菜单新建终端标签");
-  check(click("帮助") && click("关于") && shown("Quanta 原生 IDE"), "顶部帮助菜单打开关于");
+  check(click("帮助") && click("关于") && shown("作者：Jiangsheng & Zhu-Aemon") &&
+            shown("https://github.com/kangseung/Quanta") && shown("MITNC-1.1"),
+        "顶部帮助菜单打开关于并展示项目说明、作者、主页与协议");
+  workspace.key(escape);
+  const fs::path docs_dir = root / "features-doc-test";
+  write_file(docs_dir / "FEATURES.md", "# Quanta 功能测试\n\n这是功能列表文档。\n");
+  workspace.set_docs_dir(docs_dir.string());
+  check(click("帮助") && click("功能列表"), "顶部帮助菜单可打开功能列表");
+  PositionPainter doc_p;
+  workspace.draw(doc_p);
+  check(std::any_of(doc_p.entries.begin(), doc_p.entries.end(), [](const auto& e) {
+          return e.text.find("Quanta 功能测试") != std::string::npos;
+        }),
+        "功能列表以 Markdown 预览打开 docs/FEATURES.md");
   workspace.key(escape);
 }
 
@@ -10931,6 +10987,35 @@ void test_diff_tab_split_scroll_and_lifecycle(const fs::path& root) {
   split.ctrl = true;
   split.code = '\\';
   workspace.key(split);
+  check(workspace.pane_count() == 2, "Ctrl+\\ 在已有标签时创建空窗格");
+  // 把 Diff 标签拖进右侧空窗格，验证分屏内交互
+  {
+    PositionPainter tabs_p;
+    workspace.draw(tabs_p);
+    double dx = -1, dy = -1;
+    for (const auto& e : tabs_p.entries) {
+      if (e.baseline < 80 && e.text.find("↔") != std::string::npos) {
+        dx = e.x + 4;
+        dy = e.baseline - 5;
+        break;
+      }
+    }
+    if (dx < 0) {
+      for (const auto& e : tabs_p.entries) {
+        if (e.baseline < 80 && e.text.find("right.cpp") != std::string::npos) {
+          dx = e.x + 4;
+          dy = e.baseline - 5;
+          break;
+        }
+      }
+    }
+    check(dx > 0, "分屏后可定位 Diff 标签");
+    if (dx > 0) {
+      workspace.mouse_down(dx, dy, false);
+      workspace.mouse_move(900, 350);
+      workspace.mouse_up(900, 350);
+    }
+  }
   PositionPainter p0;
   workspace.draw(p0);
   double diff_x0 = -1;
@@ -11504,6 +11589,116 @@ void test_ctrl_k_chord_does_not_leak(const fs::path& root) {
   save(workspace);
   check(read_file(file).find("QQQ") == std::string::npos,
         "Ctrl+K 后按 F6 不会让下一次 Ctrl+F 误触组合命令");
+}
+
+void test_pane_quick_open_and_hover_path(const fs::path& root) {
+  const fs::path project = root / "pane-quick-open";
+  const fs::path sub = project / "sub";
+  fs::create_directories(sub);
+  const fs::path main_file = project / "main.cpp";
+  const fs::path other_file = sub / "other.cpp";
+  write_file(main_file, "int main_value = 1;\n");
+  write_file(other_file, "int other_value = 2;\n");
+
+  ui::Workspace ws(ui::Theme{});
+  ws.set_metrics(8, 16, 20, 15);
+  ws.resize(1280, 860);
+  ws.open_folder(project.string());
+  ws.open_path(main_file.string());
+  PositionPainter p0;
+  ws.draw(p0);
+
+  // 文件树头部第 4 个按钮（刷新与全部折叠之间）：按绝对/相对路径打开文件
+  ws.mouse_down(244.0, 47.0, false);
+  ws.mouse_up(244.0, 47.0);
+  PositionPainter prompt_p;
+  ws.draw(prompt_p);
+  check(std::any_of(prompt_p.entries.begin(), prompt_p.entries.end(), [](const auto& e) {
+          return e.text.find("按路径打开文件") != std::string::npos;
+        }),
+        "文件树头部按钮打开按路径打开文件输入框");
+  ws.text("sub/other.cpp");
+  ui::KeyEvent enter;
+  enter.key = ui::Key::Enter;
+  ws.key(enter);
+  check(ws.active_document_text() == "int other_value = 2;\n",
+        "按路径打开支持相对当前工作区根目录的路径");
+  // 绝对路径（带引号）也能打开
+  ws.mouse_down(244.0, 47.0, false);
+  ws.mouse_up(244.0, 47.0);
+  ws.text("\"" + (project / "main.cpp").string() + "\"");
+  ws.key(enter);
+  check(ws.active_document_text() == "int main_value = 1;\n",
+        "按路径打开支持绝对路径并可去除外层引号");
+
+  // 标签悬停显示绝对路径
+  PositionPainter p1;
+  ws.draw(p1);
+  double tx = -1;
+  double ty = -1;
+  for (const auto& e : p1.entries) {
+    if (e.text.find("main.cpp") != std::string::npos && e.baseline < 80 && e.x > 288.0) {
+      tx = e.x + 4.0;
+      ty = e.baseline - 5.0;
+      break;
+    }
+  }
+  check(tx > 0, "可定位当前文件标签");
+  if (tx > 0) {
+    ws.mouse_move(tx, ty);
+    PositionPainter hover_p;
+    ws.draw(hover_p);
+    const std::string abs = core::to_path(main_file).string();
+    check(std::any_of(hover_p.entries.begin(), hover_p.entries.end(), [&](const auto& e) {
+            return e.text.find(abs) != std::string::npos;
+          }),
+          "鼠标悬停标签显示文件绝对路径");
+  }
+
+  // 分屏后从文件树拖文件到空窗格打开
+  ui::KeyEvent split;
+  split.ctrl = true;
+  split.code = '\\';
+  ws.key(split);
+  check(ws.pane_count() == 2, "分屏创建空窗格");
+  PositionPainter p2;
+  ws.draw(p2);
+  double fx = -1;
+  double fy = -1;
+  for (const auto& e : p2.entries) {
+    if (e.text == "other.cpp" && e.x < 288.0 && e.baseline > 90.0) {
+      fx = e.x + 6.0;
+      fy = e.baseline - 5.0;
+      break;
+    }
+  }
+  if (fx < 0) {
+    // 目录 sub 未展开时先展开
+    for (const auto& e : p2.entries) {
+      if (e.text == "sub" && e.x < 288.0 && e.baseline > 90.0) {
+        ws.mouse_down(e.x + 2.0, e.baseline - 5.0, false);
+        ws.mouse_up(e.x + 2.0, e.baseline - 5.0);
+        break;
+      }
+    }
+    PositionPainter p2b;
+    ws.draw(p2b);
+    for (const auto& e : p2b.entries) {
+      if (e.text == "other.cpp" && e.x < 288.0 && e.baseline > 90.0) {
+        fx = e.x + 6.0;
+        fy = e.baseline - 5.0;
+        break;
+      }
+    }
+  }
+  check(fx > 0, "文件树可定位待拖入窗格的文件");
+  if (fx > 0) {
+    ws.mouse_down(fx, fy, false);
+    ws.mouse_move(950.0, 350.0);
+    ws.mouse_up(950.0, 350.0);
+    check(ws.active_document_text() == "int other_value = 2;\n" && ws.pane_count() == 2,
+          "从文件树拖文件到空窗格即可在目标窗格打开");
+  }
 }
 
 void test_sidebar_search_group_and_open(const fs::path& root) {
@@ -19414,6 +19609,7 @@ int main(int argc, char** argv) {
   test_search_excludes_settings(temp.path);
   test_sidebar_search_replace(temp.path);
   test_sidebar_search_group_and_open(temp.path);
+  test_pane_quick_open_and_hover_path(temp.path);
   test_sidebar_search_cancel_and_restart(temp.path);
   test_sidebar_replace_filter_and_step(temp.path);
   test_sidebar_replace_pending_query(temp.path);

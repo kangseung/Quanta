@@ -77,6 +77,7 @@ set(QUANTA_UI_WIDGET_SOURCES
   src/ui/themes/quanta_light.cpp
   src/ui/themes/quanta_dark.cpp
   src/ui/themes/monokai.cpp
+  src/ui/themes/popular.cpp
   src/ui/themes/solarized.cpp
   src/ui/editor_view.cpp
   src/ui/keymap.cpp
@@ -385,6 +386,7 @@ endif()
 add_library(quanta_workspace STATIC ${QUANTA_WORKSPACE_SOURCES})
 target_link_libraries(quanta_workspace PUBLIC quanta_ui_widgets ${QUANTA_GRAPHICS_LIBS})
 target_compile_options(quanta_workspace PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_compile_definitions(quanta_workspace PRIVATE QUANTA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_precompile_headers(quanta_workspace PRIVATE
   <algorithm> <atomic> <chrono> <cmath> <cstdint> <cstdio> <filesystem>
   <functional> <map> <memory> <mutex> <optional> <set> <string> <string_view> <thread> <vector>)

@@ -282,10 +282,12 @@ void Sidebar::set_metrics(double advance, double advance_wide, double line_heigh
 void Sidebar::resize(Rect area) { area_ = area; }
 
 void Sidebar::set_actions(std::function<void()> new_file, std::function<void()> new_folder,
-                          std::function<void()> refresh, std::function<void()> collapse_all) {
+                          std::function<void()> refresh, std::function<void()> open_by_path,
+                          std::function<void()> collapse_all) {
   act_new_file_ = std::move(new_file);
   act_new_folder_ = std::move(new_folder);
   act_refresh_ = std::move(refresh);
+  act_open_path_ = std::move(open_by_path);
   act_collapse_ = std::move(collapse_all);
 }
 
@@ -569,7 +571,7 @@ void Sidebar::mouse_move(double x, double y) {
       hot_row_ = -1;
       hot_timeline_ = -1;
     } else if (y < tree_top()) {
-      for (int i = 0; i < 4; ++i)
+      for (int i = 0; i < 5; ++i)
         if (inside(action_boxes_[i], x, y)) hot_action_ = i;
       hot_row_ = -1;
       hot_timeline_ = -1;
@@ -730,12 +732,13 @@ bool Sidebar::mouse_down(double x, double y, std::string& out, bool ctrl, bool s
     return true;
   }
   if (y < tree_top()) {
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
       if (!inside(action_boxes_[i], x, y)) continue;
       std::function<void()>* act = &act_new_file_;
       if (i == 1) act = &act_new_folder_;
       else if (i == 2) act = &act_refresh_;
-      else if (i == 3) act = &act_collapse_;
+      else if (i == 3) act = &act_open_path_;
+      else if (i == 4) act = &act_collapse_;
       if (*act) (*act)();
       return true;
     }
@@ -1084,10 +1087,10 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
   }
   empty_open_box_ = Rect{};
   empty_remote_box_ = Rect{};
-  static const char* kGlyphs[4] = {"\uf37d", "\uf3d3", "\uf116", "\uf281"};
+  static const char* kGlyphs[5] = {"\uf37d", "\uf3d3", "\uf116", "\uf52a", "\uf281"};
   const double bw = lh_ <= 21 ? 22.0 : 26.0;
-  for (int i = 0; i < 4; ++i) {
-    action_boxes_[i] = Rect{area_.right() - 8 - bw - (3 - i) * (bw + 3),
+  for (int i = 0; i < 5; ++i) {
+    action_boxes_[i] = Rect{area_.right() - 8 - bw - (4 - i) * (bw + 3),
                             area_.y + (hh - bw) / 2, bw, bw};
     const Rect& b = action_boxes_[i];
     if (i == hot_action_) p.fill_rounded(b, 5, ui_hover(t));
@@ -1257,9 +1260,10 @@ void Sidebar::draw(Painter& p, const Theme& t, const std::string& active_path,
   // 和编辑区之间的分隔线
   p.fill(Rect{area_.right() - 1, area_.y, 1, area_.h}, t.border);
 
-  // 头部四个图标只有字形没有文字，悬停给出名字（尤其「全部折叠」）。
-  if (hot_action_ >= 0 && hot_action_ < 4) {
-    static const char* kTips[4] = {"新建文件", "新建文件夹", "刷新", "折叠全部文件夹"};
+  // 头部图标只有字形没有文字，悬停给出名字（尤其「全部折叠」「按路径打开文件」）。
+  if (hot_action_ >= 0 && hot_action_ < 5) {
+    static const char* kTips[5] = {"新建文件", "新建文件夹", "刷新", "按路径打开文件",
+                                   "折叠全部文件夹"};
     const Rect& b = action_boxes_[hot_action_];
     const double tip_w = p.text_width(kTips[hot_action_]) + 16;
     const double tip_h = lh_ + 10;

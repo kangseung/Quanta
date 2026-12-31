@@ -131,7 +131,7 @@
 - 内置终端（[libghostty-vt](https://ghostty.org/) 内核）：多标签、拆分、终止、备用屏（`vim` / `btop` 等）、24-bit TrueColor、
   `OSC 0/2` 标题、`OSC 7` 目录继承、`OSC 52` 剪贴板、括号粘贴、终端内搜索、`Ctrl+Click` 跳 `file:line:col`、DEC 2026 同步锁帧
 - Git：状态、暂存、提交、分支切换、拉取 / 推送 / 同步、逐行 blame；全局记忆上次工作区、最近工作区（≤10）与最近文件（≤20）
-- 6 套主题：**Spyder**（默认）/ Quanta Light / Quanta Dark / Monokai / Solarized Light / Solarized Dark；禅模式、
+- 32 套主题（顶部独立「主题」菜单按家族分组）：**Spyder**（默认）/ Quanta Light / Quanta Dark、Monokai / Monokai Pro / Monokai Pro Classic / Monokai Pro Light、One Dark Pro 系列 / One Light Pro、Dracula / Alucard、Catppuccin Latte / Frappé / Macchiato / Mocha、Gruvbox Dark / Light、Nord、GitHub Light / Dark / Dimmed / High Contrast / Colorblind、Solarized Light / Dark；主题来源与致谢见「主题与致谢」；禅模式、
   可隐藏活动栏 / 状态栏 / 侧边栏 / 面板，面板可停靠右侧；亚行平滑滚动与保留帧脏区重绘
 - 设置页与差异视图是顶栏一等标签页（可分屏、`Esc` / `×` 关闭，`Alt+Z` 统一 Word Wrap）；代码区 / 终端 / 差异视图用
   JetBrainsMono Nerd Font Mono 并自动切换 CJK 字体，界面文字用带仓库的 Allo 比例字体，图标用 Bootstrap Icons 子集
@@ -302,15 +302,27 @@ open build/Quanta.app
 
 ## 主题
 
-内置：`Spyder`（默认，迁移自 VS Code spyder-theme-light 配色）、`Quanta Light`、`Quanta Dark`、`Monokai`、
-`Solarized Light`、`Solarized Dark`。切换：命令面板搜「主题」，或状态栏 / 视图菜单里的主题选择器。
+内置 32 套主题：Spyder（默认）、Quanta Light、Quanta Dark、Monokai、Monokai Pro（Pro / Pro Classic / Pro Light）、One Dark Pro（Pro / Darker / Flat / Mix）与 One Light Pro、Dracula 与 Alucard、Catppuccin（Latte / Frappé / Macchiato / Mocha）、Gruvbox（Dark / Dark Hard / Light / Light Hard）、Nord、GitHub Theme（Light / Light High Contrast / Light Colorblind / Dark / Dark Dimmed / Dark High Contrast / Dark Colorblind）、Solarized Light、Solarized Dark。
+顶部「主题」菜单（视图右侧）按主题家族分组并以标题/分隔线分隔；也可在命令面板搜「主题」或设置页切换。
 
 加一套主题：
 
-1. 在 `src/ui/themes/builtin.h` 声明工厂 `const Theme& my_theme();`；
+1. 在 `src/ui/themes/builtin.h`（或 `popular.h`）声明工厂；
 2. 新建 `src/ui/themes/my_theme.cpp`，照现有主题填色；
-3. 在 `src/ui/themes/themes.cpp` 的表里加一行 `{"My Theme", &my_theme}`；
+3. 在 `src/ui/themes/themes.cpp` 的表里加一行 `{"My Theme", &my_theme, "My Group"}`；
 4. 把源文件加入 `CMakeLists.txt`。不需要改 UI 代码。
+
+## 主题与致谢 / Themes & Credits
+
+内置主题的配色参考/取自以下开源项目，在此向原作者与维护者致敬（各配色版权归原项目所有）：
+
+- **Monokai Pro**：[monokai-pro/vscode](https://github.com/monokai-pro/vscode)（商业主题，Classic / Light 配色取自官方扩展包，另见 [monokai.pro](https://monokai.pro/)）
+- **One Dark Pro / One Light Pro**：[Binaryify/OneDark-Pro](https://github.com/Binaryify/OneDark-Pro)（含 Darker / Flat / Mix 变体）；One Light Pro 由 andrewm098 制作，见 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=andrewm098.OneLight-Pro)
+- **Dracula / Alucard**：[dracula/dracula-theme](https://github.com/dracula/dracula-theme)（官方配色与规范）、[dracula/visual-studio-code](https://github.com/dracula/visual-studio-code)
+- **Catppuccin**：[catppuccin/palette](https://github.com/catppuccin/palette)（Latte / Frappé / Macchiato / Mocha 官方色板）、[catppuccin/vscode](https://github.com/catppuccin/vscode)
+- **Gruvbox**：[morhetz/gruvbox](https://github.com/morhetz/gruvbox)
+- **Nord**：[nordtheme/nord](https://github.com/nordtheme/nord)、[nordtheme/visual-studio-code](https://github.com/nordtheme/visual-studio-code)
+- **GitHub Theme**：[primer/github-vscode-theme](https://github.com/primer/github-vscode-theme)（Light / Dark / Dimmed / High Contrast / Colorblind 变体）、[primer/primitives](https://github.com/primer/primitives)（Primer 官方色值）
 
 ## 语言支持
 
@@ -404,7 +416,7 @@ warning、对应集成用例 SKIP。版本变更记录见 [CHANGELOG.md](CHANGEL
 ## 当前范围与已知限制
 
 - 三端（Linux / Windows / macOS）已跑通；不做插件系统、扩展市场，先把内置体验做扎实。
-- 编辑器分组不支持拖拽重排，也没有并排比较视图。
+- 窗格可拖标签/文件进入、可嵌套拆分；暂不支持将标签拖出为独立窗口，也没有并排比较视图。
 - 调试暂不支持 `compound` 配置；C/C++ attach 未做（gdb 的 DAP 没有 attach 请求，且 `gdb -p` 在普通权限下受限）；
   Python attach 已支持。
 - IPython 启动输出里的 `In [n]:` 提示符尚未着色；数据桥接是 cell 级只读快照，不是完整 Jupyter kernel（见上节限制）。

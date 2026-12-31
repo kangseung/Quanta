@@ -20,6 +20,7 @@
 #include "platform/path_alias.h"
 #include "platform/pdf.h"
 #include "platform/ports.h"
+#include "platform/remote/ssh_askpass.h"
 #include "platform/remote/ssh_config.h"
 #include "platform/tcp.h"
 #include "ui/cairo_painter.h"
@@ -703,6 +704,20 @@ void bind_workspace_host(ui::Workspace& ws, HostServices& svc, const std::string
   ws.set_renderer_name(renderer_name);
   ws.set_async_remote_ui(true);
   ws.set_pdf_loader(make_platform_pdf_loader());
+  {
+    // 功能列表等随包文档放在可执行文件旁的 docs/（发布包）或仓库 docs/（开发构建）。
+    std::error_code ec;
+    const std::filesystem::path exe =
+        core::to_path(platform::current_executable_path());
+    const std::filesystem::path exe_dir = exe.parent_path();
+    for (const std::filesystem::path& cand :
+         {exe_dir / "docs", exe_dir / ".." / "docs", exe_dir / ".." / "share" / "quanta" / "docs"}) {
+      if (std::filesystem::is_regular_file(cand / "FEATURES.md", ec)) {
+        ws.set_docs_dir(cand.lexically_normal().string());
+        break;
+      }
+    }
+  }
   svc.local_cpp_dap_cmd = cpp_dap_command;
   svc.local_warn_non_ascii_dap = warn_non_ascii_dap;
   bind_local_callbacks(ws, svc);

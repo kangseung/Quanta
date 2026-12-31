@@ -664,9 +664,9 @@ void X11SurfacePresenter::make_device(Display* dpy, Window win, ui::Workspace& w
     auto b = std::make_unique<X11RenderBackend>(dpy_, win_, backend_factory_);
     raw_backend_ = b.get();
     host_.set_backend(std::move(b));
-  } else {
-    host_.teardown();
   }
+  // 窗口缩放只重建缓冲，保留 CairoPainter 的字形缓存；之前每次 ConfigureNotify 都 teardown
+  // 会把字体与整页字形的首次光栅化成本重复付一遍，拖动窗口明显卡顿。
   raw_backend_->set_target_pixels(pixel_width_, pixel_height_);
   bool recreated = false;
   host_.ensure_device(&ws, logical_w, logical_h, scale, recreated);

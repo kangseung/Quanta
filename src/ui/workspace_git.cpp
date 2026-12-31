@@ -203,8 +203,16 @@ void Workspace::open_git_log() {
   };
   gl->set_actions(std::move(act));
   gl->set_loading(true);
+  ensure_pane_root();
+  t.id = next_tab_id_++;
+  const int new_idx = static_cast<int>(tabs_.size());
+  const int new_id = t.id;
   tabs_.push_back(std::move(t));
-  active_ = static_cast<int>(tabs_.size()) - 1;
+  if (Pane* fp = pane_by_id(focused_pane_); fp && fp->leaf) {
+    fp->tab_ids.push_back(new_id);
+    fp->active_id = new_id;
+  }
+  active_ = new_idx;
   refresh_git_log();
   layout_views();
 }
@@ -1026,8 +1034,7 @@ void Workspace::run_git_compare() {
          std::to_string(count) + " 个文件");
   for (Tab& tab : tabs_) {
     if (tab.git_log() == gl) {
-      active_ = static_cast<int>(&tab - tabs_.data());
-      focus_right_ = false;
+      focus_tab(static_cast<int>(&tab - tabs_.data()));
       break;
     }
   }
@@ -1072,8 +1079,7 @@ void Workspace::open_commit_compare(const core::GitCommit& c) {
   notify("提交对比: " + target_label + "：" + std::to_string(count) + " 个文件");
   for (Tab& tab : tabs_) {
     if (tab.git_log() == gl) {
-      active_ = static_cast<int>(&tab - tabs_.data());
-      focus_right_ = false;
+      focus_tab(static_cast<int>(&tab - tabs_.data()));
       break;
     }
   }
@@ -1266,8 +1272,16 @@ void Workspace::open_interactive_rebase(const std::string& onto_ref) {
           }
         }
       }});
+  ensure_pane_root();
+  t.id = next_tab_id_++;
+  const int new_idx = static_cast<int>(tabs_.size());
+  const int new_id = t.id;
   tabs_.push_back(std::move(t));
-  active_ = static_cast<int>(tabs_.size()) - 1;
+  if (Pane* fp = pane_by_id(focused_pane_); fp && fp->leaf) {
+    fp->tab_ids.push_back(new_id);
+    fp->active_id = new_id;
+  }
+  active_ = new_idx;
   layout_views();
 }
 

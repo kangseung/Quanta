@@ -175,13 +175,51 @@ bool SurfaceHost::ensure_device(ui::Workspace* ws, int width, int height, double
     return true;
   }
 
-  teardown_surfaces();
+  // 仅尺寸变化时保留 painter 的 scaled_font/glyph 缓存，只重建帧缓冲并重定位 cairo_t；
+  // 字号/缩放/字形模式变化才重建 painter。
+  const bool reuse_painter = painters_[0] && std::abs(scale_ - scale) < 1e-4 &&
+                             font_px_ == want_px && glyph_mode_ == want_gm;
+  if (reuse_painter) {
+    for (int i = 0; i < kMaxSlots; ++i) {
+      if (cr_[i]) {
+        cairo_destroy(cr_[i]);
+        cr_[i] = nullptr;
+      }
+      slot_dirty_[i].clear();
+    }
+    if (backend_) backend_->teardown_buffers();
+    front_idx_ = 0;
+    has_presented_ = false;
+  } else {
+    teardown_surfaces();
+  }
   width_ = width;
   height_ = height;
   scale_ = scale;
   font_px_ = want_px;
   glyph_mode_ = want_gm;
-  if (!backend_->ensure_buffers(width, height, scale) || !ensure_slot_painter(0)) {
+  if (!backend_->ensure_buffers(width, height, scale)) {
+    teardown_surfaces();
+    return false;
+  }
+  if (reuse_painter) {
+    for (int i = 0; i < kMaxSlots; ++i) {
+      if (!painters_[i]) continue;
+      cairo_surface_t* surf = backend_->slot_surface(i);
+      if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        teardown_surfaces();
+        return false;
+      }
+      cr_[i] = cairo_create(surf);
+      if (!cr_[i]) {
+        teardown_surfaces();
+        return false;
+      }
+      painters_[i]->retarget(cr_[i], width_, height_);
+      slot_dirty_[i] = {
+          ui::Rect{0, 0, static_cast<double>(width_), static_cast<double>(height_)}};
+    }
+  } else if (!ensure_slot_painter(0)) {
     teardown_surfaces();
     return false;
   }

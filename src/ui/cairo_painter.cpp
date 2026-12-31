@@ -185,6 +185,27 @@ CairoPainter::CairoPainter(cairo_t* cr, int width, int height, double font_size,
   glyph_scratch_.reserve(256);
 }
 
+void CairoPainter::retarget(cairo_t* cr, int width, int height) {
+  if (!cr) return;
+  cr_ = cr;
+  w_ = width;
+  h_ = height;
+  if (cairo_surface_t* surf = cairo_get_target(cr_)) {
+    double sx = 1.0, sy = 1.0;
+    cairo_surface_get_device_scale(surf, &sx, &sy);
+    if (sy > 0.0) dpr_ = sy;
+  }
+  batching_ = false;
+  text_batch_.clear();
+  batch_pool_.clear();
+  glyph_scratch_.clear();
+  scroll_src_ = nullptr;
+  for (int s = 0; s < 4; ++s)
+    for (int i = 0; i < 128; ++i) ascii_mono_cache_[s][i] = {};
+  glyph_sink_->configure_font_options(cr_);
+  cairo_set_scaled_font(cr_, latin_scaled_);
+}
+
 CairoPainter::~CairoPainter() {
   for (int i = 1; i < 4; ++i) {
     if (latin_styled_[i]) cairo_scaled_font_destroy(latin_styled_[i]);

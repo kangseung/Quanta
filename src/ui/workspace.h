@@ -204,6 +204,8 @@ class Workspace {
   const core::PdfLoader& pdf_loader() const { return pdf_loader_; }
   /// 控制 PDF 页面是否走后台异步光栅化（默认开启；无头 --png 出图时设为 false 保证首帧同步出图）。
   void set_pdf_async_render(bool on) { pdf_async_render_ = on; }
+  /// 随包文档目录（docs/FEATURES.md 所在目录，由平台层按可执行文件位置注入）。
+  void set_docs_dir(std::string dir) { docs_dir_ = std::move(dir); }
 
   void set_theme(const Theme& theme);
   void set_clipboard(Clipboard* clipboard) {
@@ -587,6 +589,8 @@ class Workspace {
   /// 平台层驱动 shell：每个终端标签一个 shell，按索引驱动。
   int tab_count() const { return static_cast<int>(tabs_.size()); }
   int active_tab_index() const { return active_; }
+  /// 当前编辑区窗格数量（叶子数；单窗格为 1，含嵌套分屏）。
+  int pane_count() const;
   /// 当前活动文档的 UTF-8 文本（虚拟标签或空工作区返回空串）；回归测试用。
   std::string active_document_text() const;
   int term_tab_count() const { return static_cast<int>(terms_.size()); }
@@ -665,6 +669,8 @@ class Workspace {
   const std::vector<Menu>& menus() const { return menu_.menus(); }
   void show_settings() { open_settings_tab(); }
   void show_about();
+  /// 帮助菜单「功能列表」：打开随包 docs/FEATURES.md 并切到 Markdown 预览。
+  void show_features_doc();
   void set_renderer_name(std::string name) { renderer_name_ = std::move(name); }
   /// 显式 CLI 主题：初始化工作区加载配置后仍以该主题为准（不影响未显式指定的启动）。
   void set_theme_override(std::string name) { theme_override_ = std::move(name); }
@@ -716,6 +722,7 @@ class Workspace {
 
  private:
   struct Tab {
+    int id = 0;  // 稳定 id，窗格标签列表按 id 引用，避免删标签/重排时全局下标失效
     std::unique_ptr<core::Document> doc;
     std::unique_ptr<EditorView> view;
     /// 统一多态标签页后端（Editor / Image / Settings / Diff / GitLog / Rebase）。
@@ -752,10 +759,8 @@ class Workspace {
   Tab* active();
   /// 拖动标签重排：把 from 位置的标签挪到 to 位置。
   void move_tab(int from, int to);
-  /// 分屏：右侧组显示 split_tab_，键盘与多数命令作用于焦点侧（active() 已按侧返回）。
-  bool split_on() const {
-    return !zen_ && split_tab_ >= 0 && split_tab_ < static_cast<int>(tabs_.size());
-  }
+  /// 兼容旧调用的窗格判断：存在两个及以上编辑窗格。
+  bool split_on() const;
   void toggle_split();
   /// 面板（终端/输出/问题/端口）在底部与右侧之间切换。
   void toggle_panel_right();
@@ -775,12 +780,8 @@ class Workspace {
   void swap_groups();
   /// 上下分屏（下半区显示另一个标签）。
   void toggle_split_down();
-  double local_y(double y) const {
-    return y - (split_on() && focus_right_ && split_h_ ? split_y_ + 1 : editor_top_);
-  }
-  double local_x(double x) const {
-    return x - (split_on() && focus_right_ && !split_h_ ? split_x_ + 1 : editor_x_);
-  }
+  double local_y(double y) const { return y - editor_top_; }
+  double local_x(double x) const { return x - editor_x_; }
   struct BreadcrumbItem {
     std::string label;
     std::string path;
@@ -842,6 +843,8 @@ class Workspace {
   /// 全部保存：把每个有路径的脏标签都写盘（Ctrl+K S）。
   void save_all();
   void show_open_dialog();
+  /// 按绝对/相对路径快速打开文件（相对路径以当前工作区根目录为基准）。
+  void prompt_open_by_path();
   void show_save_dialog(std::function<void(bool)> done = {});
   void consume_dialog_result();
   void build_menus();
@@ -1267,6 +1270,7 @@ class Workspace {
   Clipboard* clipboard_ = nullptr;
   core::PdfLoader pdf_loader_;
   bool pdf_async_render_ = true;
+  std::string docs_dir_;
   MenuBar menu_;
   FileDialog dialog_;
   FindBar find_;
@@ -1379,6 +1383,81 @@ class Workspace {
   };
   std::vector<CursorSpot> cursor_stack_;
   std::vector<CursorSpot> cursor_fwd_;
+  // --- 可嵌套分屏窗格树（每个叶子窗格是独立标签组，可为空） ---
+  struct PaneTabHit {
+    int tab = -1;  // tabs_ 下标
+    Rect box{};
+    Rect close{};
+  };
+  struct Pane {
+    int id = 0;
+    int parent = -1;
+    bool leaf = true;
+    bool split_h = false;  // true: child0 在上、child1 在下；false: 左右
+    double ratio = 0.5;
+    int child0 = -1;
+    int child1 = -1;
+    std::vector<int> tab_ids;  // 稳定 Tab::id 顺序
+    int active_id = -1;
+    Rect full_rect{};
+    Rect tab_rect{};
+    Rect crumb_rect{};
+    Rect content_rect{};
+    Rect plus_rect{};
+    Rect split_btn_rect{};
+    Rect close_btn_rect{};
+    double tab_scroll = 0.0;
+    double tab_max_scroll = 0.0;
+    int tab_rows = 1;
+    std::vector<PaneTabHit> tab_hits;
+  };
+  std::vector<Pane> panes_;
+  int next_pane_id_ = 1;
+  int root_pane_ = -1;
+  int focused_pane_ = -1;
+  int split_drag_pane_ = -1;  // 正在拖分割线的内部节点 id
+  double split_drag_ratio_ = 0.5;
+  int next_tab_id_ = 1;
+  double base_left_ = 0.0;
+  double base_right_ = 0.0;
+  double base_top_ = 0.0;
+  double base_content_right_ = 0.0;  // 含右侧面板前的编辑区右边界
+  double base_editor_top_ = 0.0;     // 单窗格内容顶边（菜单+标签+面包屑）
+  Rect sidebar_rect_{};
+  int pane_drop_target_ = -1;  // 拖标签/文件时高亮的窗格 id
+  bool pane_drop_active_ = false;
+  bool file_drag_open_ = false;  // 从文件树拖文件准备放进窗格
+  bool tree_drag_is_dir_ = false;
+
+  Pane* pane_by_id(int id);
+  const Pane* pane_by_id(int id) const;
+  int pane_index_by_id(int id) const;
+  int pane_of_tab(int tab_index) const;
+  int pane_of_tab_id(int tab_id) const;
+  int tab_index_for_id(int tab_id) const;
+  int active_pane_id() const;
+  void ensure_pane_root();
+  void reset_panes();
+  void sync_active_from_pane();
+  void refresh_focused_geometry();
+  void layout_panes();
+  void layout_pane_node(int id, const Rect& rect);
+  Rect pane_divider_rect(const Pane& node) const;
+  int pane_divider_at(double x, double y) const;
+  int pane_at(double x, double y) const;
+  void split_focused_pane(bool split_h);
+  void close_focused_pane();
+  void close_pane_id(int pane_id);
+  void focus_pane(int id, bool relayout = false);
+  void focus_pane_dir(int dx, int dy);
+  void split_tab_drop_to_pane(int dragged_tab, int target_pane);
+  void open_file_in_pane(const std::string& path, int pane_id);
+  Tab* pane_active_tab(const Pane& pane, int* index_out = nullptr);
+  void draw_pane_tabs(Painter& p, Pane& pane);
+  void draw_pane_breadcrumbs(Painter& p, Pane& pane);
+  void draw_empty_pane(Painter& p, const Pane& pane);
+  bool handle_pane_tab_mouse_down(double x, double y);
+  // 旧的临时字段逐步移除
   int split_tab_ = -1;  // 右侧组的标签；-1 表示未分屏
   bool focus_right_ = false;
   bool split_h_ = false;  // true 时改为上下分屏（下半区放 split_tab_）
@@ -1603,6 +1682,7 @@ class Workspace {
   int session_active_ = -1;
   int session_split_ = -1;
   bool session_split_h_ = false;
+  std::string session_panes_json_;
   bool session_focus_right_ = false;
   size_t recovery_sig_ = static_cast<size_t>(-1);
   double recovery_ms_ = 0;

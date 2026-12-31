@@ -11,6 +11,8 @@ namespace ui {
 struct ThemeEntry {
   const char* name;
   const Theme& (*make)();
+  /// 主题菜单分组名（同组连续排列，菜单里用标题和分隔线归组）。
+  const char* group;
 };
 
 /// 全部内置主题，按菜单显示顺序排列，第一个是默认主题（亮色）。

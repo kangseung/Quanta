@@ -2,6 +2,16 @@
 
 本文件记录每次发布的简要变更说明。发版前必须在顶部新增当前 tag 的小节；Release 工作流会把对应小节发布到 GitHub Release 页面。
 
+## v0.9.46
+
+- **可嵌套分屏窗格树**：重构分屏为可嵌套窗格树，每个窗格是独立标签组且可为空；无需先打开两个文件即可上下/左右拆分，并可对任意窗格继续嵌套拆分；新分屏为空窗格，可双击打开文件或从文件树/标签栏拖入文件/标签；支持拖动分割线调整比例、`Ctrl+\` 拆分、`Ctrl+Alt+←/→` 方向聚焦、`Ctrl+1/2` 聚焦窗格、关闭空窗格与关闭最后标签自动收起空窗格；窗格树结构、比例与各窗格标签组随会话保存恢复。
+- **帮助菜单与功能文档**：帮助菜单新增「功能列表」，打开随包 `docs/FEATURES.md` 并直接进入 Markdown 预览；「关于」合并项目说明弹窗（版本、作者 Jiangsheng & Zhu-Aemon、GitHub、MITNC-1.1 许可、项目定位与运行环境）；新增完整功能参考文档并在 CI 发布步骤校验当前版本 tag 已同步更新；发布包附带 `docs/`。
+- **主题菜单独立与主题扩展**：顶部新增独立「主题」菜单（视图右侧，按家族标题/分隔线分组）；内置主题扩充至 32 套，新增 Monokai Pro（Pro/Classic/Light）、One Dark Pro 系列与 One Light Pro、Dracula/Alucard、Catppuccin（Latte/Frappé/Macchiato/Mocha）、Gruvbox（Dark/Dark Hard/Light/Light Hard）、Nord、GitHub Theme（Light/Dark/Dimmed/High Contrast/Colorblind 全变体）；README 增加主题开源仓库致谢链接。
+- **文件树按路径打开与标签悬停**：文件树头部刷新与全部折叠之间新增「按路径打开文件」按钮，支持绝对路径、相对工作区根目录路径、`~` 与外层引号；鼠标悬停标签显示文件绝对路径。
+- **左侧活动栏图标统一单色**：移除 Python 蓝黄专属彩色，所有活动栏图标跟随主题文字色与高亮态。
+- **窗口缩放性能优化**：窗口缩放仅重建帧缓冲并复用 `CairoPainter` 已创建的 scaled_font 与字形缓存，不再每次 ConfigureNotify 重建字体/字形缓存。
+- 补充嵌套分屏、会话窗格树恢复、文件拖入窗格、按路径打开、标签悬停绝对路径、长主题菜单滚动、功能列表 Markdown 预览与关于弹窗回归测试。
+
 ## v0.9.45
 
 - **合并 PR #11：跨平台原生只读 PDF 分页预览与后台异步光栅化**
