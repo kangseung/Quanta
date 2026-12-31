@@ -8,7 +8,7 @@
 - **帮助菜单与功能文档**：帮助菜单新增「功能列表」，打开随包 `docs/FEATURES.md` 并直接进入 Markdown 预览；「关于」合并项目说明弹窗（版本、作者 Jiangsheng & Zhu-Aemon、GitHub、MITNC-1.1 许可、项目定位与运行环境）；新增完整功能参考文档并在 CI 发布步骤校验当前版本 tag 已同步更新；发布包附带 `docs/`。
 - **主题菜单独立与主题扩展**：顶部新增独立「主题」菜单（视图右侧，按家族标题/分隔线分组）；内置主题扩充至 32 套，新增 Monokai Pro（Pro/Classic/Light）、One Dark Pro 系列与 One Light Pro、Dracula/Alucard、Catppuccin（Latte/Frappé/Macchiato/Mocha）、Gruvbox（Dark/Dark Hard/Light/Light Hard）、Nord、GitHub Theme（Light/Dark/Dimmed/High Contrast/Colorblind 全变体）；README 增加主题开源仓库致谢链接。
 - **文件树按路径打开与标签悬停**：文件树头部刷新与全部折叠之间新增「按路径打开文件」按钮，支持绝对路径、相对工作区根目录路径、`~` 与外层引号；鼠标悬停标签显示文件绝对路径。
-- **左侧活动栏图标统一单色**：移除 Python 蓝黄专属彩色，所有活动栏图标跟随主题文字色与高亮态。
+- **左侧活动栏图标统一单色**：移除 Python 蓝黄专属彩色、保留官方双蛇轮廓并改为跟随主题文字色单色绘制，其他活动栏图标保持统一风格。
 - **窗口缩放性能优化**：窗口缩放仅重建帧缓冲并复用 `CairoPainter` 已创建的 scaled_font 与字形缓存，不再每次 ConfigureNotify 重建字体/字形缓存。
 - 补充嵌套分屏、会话窗格树恢复、文件拖入窗格、按路径打开、标签悬停绝对路径、长主题菜单滚动、功能列表 Markdown 预览与关于弹窗回归测试。
 

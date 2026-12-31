@@ -15,6 +15,25 @@ using namespace ws_detail;
 
 namespace {
 
+/// 活动栏 Python 图标：保留官方双蛇轮廓（24×24 设计框），但使用活动栏主题色单色绘制，
+/// 与其它活动栏图标保持统一，不采用专属蓝黄彩色。
+void draw_python_logo(Painter& p, double cx, double cy, double size, Color fg, Color eye_bg) {
+  const double s = size / 24.0;
+  const double l = cx - 12.0 * s;
+  const double t = cy - 12.0 * s;
+  const auto box = [&](double x, double y, double w, double h) {
+    return Rect{l + x * s, t + y * s, w * s, h * s};
+  };
+  const Color lower = fg.with_alpha(fg.a * 0.68f);
+  p.fill_rounded(box(6.0, 1.8, 10.0, 7.2), 3.1 * s, fg);
+  p.fill_rounded(box(2.4, 6.0, 10.6, 8.0), 3.4 * s, fg);
+  p.fill_rounded(box(11.0, 9.4, 10.6, 8.0), 3.4 * s, lower);
+  p.fill_rounded(box(8.0, 14.2, 10.0, 7.2), 3.1 * s, lower);
+  const Color eye = eye_bg.with_alpha(0.94f);
+  p.fill_rounded(box(8.1, 4.0, 2.7, 2.7), 1.35 * s, eye);
+  p.fill_rounded(box(14.2, 16.2, 2.7, 2.7), 1.35 * s, eye);
+}
+
 }  // namespace
 
 
@@ -1872,7 +1891,7 @@ void Workspace::draw_activity(Painter& p) {
   p.fill(Rect{sidebar_right_ ? ax : kActivityW - 1, menu_h(), 1, std::max(0.0, wb - menu_h())},
          t.border);
   // 图标字体是 1 em 见方的设计框，比 Nerd Font 的 0.6 em 大一截；活动栏按 22 px 画。
-  static const char* kGlyphs[5] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc", "\uf75c"};
+  static const char* kGlyphs[4] = {"\uf3d8", "\uf52a", "\uf69d", "\uf1dc"};
   constexpr double kIconSize = 22;
   const bool on[6] = {sidebar_.visible(),           search_view_.visible(), scm_.visible(),
                       debug_panel_.visible(),       ipython_panel_open_ && !zen_,
@@ -1887,7 +1906,9 @@ void Workspace::draw_activity(Painter& p) {
       p.fill(Rect{b.x, b.y, b.w, b.h}, ui_active_row(t));
     }
     const Color fg = on[i] ? t.text_primary : (i == hot_activity_ ? t.text_secondary : t.text_tertiary);
-    if (i == 5) {
+    if (i == 4) {
+      draw_python_logo(p, b.x + b.w * 0.5, b.y + b.h * 0.5, kIconSize + 2.0, fg, t.sidebar);
+    } else if (i == 5) {
       // 远程开发图标用矢量路径绘制（与 Bootstrap 1.5px 线框风格一致，不依赖外部图标字体）
       const double cx = std::round(b.x + b.w * 0.5);
       const double cy = std::round(b.y + b.h * 0.5);

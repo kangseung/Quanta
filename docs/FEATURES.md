@@ -12,7 +12,7 @@ Quanta 是 C++20 编写、基于 Cairo 自绘界面的原生跨平台代码编�
 - **帮助菜单与功能文档**：帮助菜单新增「功能列表」，打开随包 `docs/FEATURES.md` 并进入 Markdown 预览；「关于」合并项目说明（作者 Jiangsheng & Zhu-Aemon、GitHub、MITNC-1.1、定位与运行环境），版本号同步本文件并在 CI 发版时强制校验；发布包附带 `docs/`。
 - **主题菜单与主题扩展**：顶部新增独立「主题」菜单（视图右侧），按家族分组并带标题/分隔线；新增 Monokai Pro、One Dark Pro、Dracula/Alucard、Catppuccin（4 个 flavor）、Gruvbox（Dark/Light）、Nord、GitHub Theme（Light/Dark/Dimmed/High Contrast/Colorblind）等 26 套主题；README 增加主题来源致谢链接。
 - **文件树按路径打开与标签悬停提示**：文件树头部刷新与折叠之间新增「按路径打开文件」按钮，支持绝对路径、相对工作区根目录路径、`~` 与外层引号，拖入/输入可定位文件并打开；鼠标悬停标签显示文件绝对路径。
-- **左侧活动栏统一单色**：去掉 Python 单独蓝黄彩色，所有活动栏图标跟随主题文字色/高亮态。
+- **左侧活动栏统一单色**：去掉 Python 单独蓝黄彩色但保留官方双蛇轮廓（改用主题文字色单色绘制），所有活动栏图标跟随主题文字色/高亮态。
 - **窗口缩放性能优化**：窗口缩放只重建帧缓冲并复用 CairoPainter 的 scaled_font/glyph 缓存，不再每次 ConfigureNotify 重建字体与字形缓存，拖动缩放窗口更顺畅。
 - 补充嵌套分屏/空窗格拖放/路径打开/标签绝对路径/主题分组/功能文档/关于弹窗等回归测试。
 
