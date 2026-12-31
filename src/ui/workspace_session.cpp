@@ -4653,7 +4653,7 @@ void Workspace::open_to_side(int idx) {
 std::string Workspace::title() const {
   const std::string prefix = is_remote() && !remote_label_.empty() ? "[" + remote_label_ + "] " : "";
   if (const Tab* t = active()) {
-    std::string s = "quanta " + prefix + "— " + (t->content ? t->content->title() : "未命名");
+    std::string s = "Quanta " + prefix + "— " + (t->content ? t->content->title() : "未命名");
     if (!t->is_virtual() && tabs_.size() > 1) {
       s += "  (" + std::to_string(active_ + 1) + "/" + std::to_string(tabs_.size()) + ")";
     }
@@ -4662,9 +4662,9 @@ std::string Workspace::title() const {
   }
   if (!root_dir_.empty()) {
     const std::string name = ws_filename(root_dir_);
-    if (!name.empty()) return "quanta " + prefix + "— " + name;
+    if (!name.empty()) return "Quanta " + prefix + "— " + name;
   }
-  return is_remote() && !remote_label_.empty() ? "quanta " + prefix : "quanta";
+  return is_remote() && !remote_label_.empty() ? "Quanta " + prefix : "Quanta";
 }
 
 

@@ -11605,6 +11605,7 @@ void test_pane_quick_open_and_hover_path(const fs::path& root) {
   ws.resize(1280, 860);
   ws.open_folder(project.string());
   ws.open_path(main_file.string());
+  check(ws.title().rfind("Quanta ", 0) == 0, "窗口标题产品名首字母大写为 Quanta");
   PositionPainter p0;
   ws.draw(p0);
 

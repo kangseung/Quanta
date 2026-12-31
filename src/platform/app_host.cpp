@@ -520,7 +520,7 @@ CliArgs parse_cli_args(const std::vector<std::string>& raw_args, const char* ver
       return out;
     }
     if (arg == "--version" || arg == "-v") {
-      std::printf("quanta %s\n", version ? version : "");
+      std::printf("Quanta %s\n", version ? version : "");
       out.exited = true;
       return out;
     }
