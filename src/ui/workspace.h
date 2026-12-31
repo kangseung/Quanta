@@ -1405,6 +1405,7 @@ class Workspace {
     Rect content_rect{};
     Rect plus_rect{};
     Rect split_btn_rect{};
+    Rect split_down_btn_rect{};
     Rect close_btn_rect{};
     double tab_scroll = 0.0;
     double tab_max_scroll = 0.0;

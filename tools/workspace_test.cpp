@@ -9974,9 +9974,9 @@ void test_markdown_preview_toggle_icon(const fs::path& root) {
     });
   };
   check(!has_text("Ctrl+Shift+V 返回编辑"), "Markdown 文件初始为编辑态");
-  // 右上角小图标：标签栏最右侧拆分按钮左侧（1280 - 8 - 24 - 6 - 24..）
-  ws.mouse_down(1230, 47, false);
-  ws.mouse_up(1230, 47);
+  // 右上角小图标：标签栏最右侧左右拆分、上下拆分按钮的左侧
+  ws.mouse_down(1204, 47, false);
+  ws.mouse_up(1204, 47);
   check(has_text("Ctrl+Shift+V 返回编辑") && has_text("Preview Heading"),
         "点击右上角图标进入 Markdown 预览");
   // 预览滚动条：与编辑器一致的 6px 宽热区，点击轨道滚到底部，再拖动滑块。
@@ -10002,12 +10002,12 @@ void test_markdown_preview_toggle_icon(const fs::path& root) {
   const bool bold_after_drag = std::any_of(p_dragged.entries.begin(), p_dragged.entries.end(),
                                            [](const auto& e) { return e.text == "bold"; });
   check(!bold_after_drag, "拖动 Markdown 预览滚动条滑块可滚动内容");
-  ws.mouse_down(1230, 47, false);
-  ws.mouse_up(1230, 47);
+  ws.mouse_down(1204, 47, false);
+  ws.mouse_up(1204, 47);
   check(!has_text("Ctrl+Shift+V 返回编辑"), "再次点击右上角图标返回编辑");
   ws.open_path(cpp.string());
-  ws.mouse_down(1230, 47, false);
-  ws.mouse_up(1230, 47);
+  ws.mouse_down(1204, 47, false);
+  ws.mouse_up(1204, 47);
   check(!has_text("Ctrl+Shift+V 返回编辑"), "非 Markdown 文件不显示预览切换按钮");
 }
 
@@ -11655,6 +11655,27 @@ void test_pane_quick_open_and_hover_path(const fs::path& root) {
           "鼠标悬停标签显示文件绝对路径");
   }
 
+  // 标签栏的「上下拆分」小按钮：点击后创建下方空窗格
+  {
+    PositionPainter bar;
+    ws.draw(bar);
+    // 单窗格且无 Markdown 预览时：最右为左右拆分按钮，其左为上下拆分按钮。
+    ws.mouse_down(1232.0, 47.0, false);
+    ws.mouse_up(1232.0, 47.0);
+    check(ws.pane_count() == 2, "标签栏上下拆分按钮可创建下方空窗格");
+    PositionPainter down_p;
+    ws.draw(down_p);
+    bool lower_empty = false;
+    for (const auto& e : down_p.entries) {
+      if (e.text == "空窗格" && e.baseline > 420.0) lower_empty = true;
+    }
+    check(lower_empty, "上下拆分后空窗格位于下半部分");
+    ui::KeyEvent close_empty;
+    close_empty.ctrl = true;
+    close_empty.code = 'w';
+    ws.key(close_empty);
+    check(ws.pane_count() == 1, "关闭空窗格后恢复单窗格");
+  }
   // 分屏后从文件树拖文件到空窗格打开
   ui::KeyEvent split;
   split.ctrl = true;

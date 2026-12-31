@@ -2107,6 +2107,7 @@ void Workspace::draw_pane_tabs(Painter& p, Pane& pane) {
   pane.tab_hits.clear();
   pane.plus_rect = Rect{};
   pane.split_btn_rect = Rect{};
+  pane.split_down_btn_rect = Rect{};
   pane.close_btn_rect = Rect{};
   if (pane.tab_rect.empty()) return;
   const double row_h = tab_row_h();
@@ -2139,6 +2140,7 @@ void Workspace::draw_pane_tabs(Painter& p, Pane& pane) {
   const double btn_y = bar.y + (row_h - btn_h) / 2.0;
   const bool focused_grid = pane.id == focused_pane_;
   double actions_w = btn_h + 8.0;
+  actions_w += btn_h + 4.0;  // 上下拆分按钮
   if (split_on()) actions_w += btn_h + 4.0;
   bool md_file = false;
   Tab* pane_tab = pane_active_tab(pane);
@@ -2162,6 +2164,8 @@ void Workspace::draw_pane_tabs(Painter& p, Pane& pane) {
   if (focused_grid) {
     pane.split_btn_rect = Rect{ax - btn_h, btn_y, btn_h, btn_h};
     ax -= btn_h + 4.0;
+    pane.split_down_btn_rect = Rect{ax - btn_h, btn_y, btn_h, btn_h};
+    ax -= btn_h + 4.0;
     if (split_on()) {
       pane.close_btn_rect = Rect{ax - btn_h, btn_y, btn_h, btn_h};
       ax -= btn_h + 4.0;
@@ -2172,6 +2176,8 @@ void Workspace::draw_pane_tabs(Painter& p, Pane& pane) {
     }
   } else {
     pane.split_btn_rect = Rect{ax - btn_h, btn_y, btn_h, btn_h};
+    ax -= btn_h + 4.0;
+    pane.split_down_btn_rect = Rect{ax - btn_h, btn_y, btn_h, btn_h};
     ax -= btn_h + 4.0;
   }
   const double avail_row0 = std::max(0.0, bar.w - actions_w - 30.0);
@@ -2343,6 +2349,20 @@ void Workspace::draw_pane_tabs(Painter& p, Pane& pane) {
     p.frame_rounded({ix, iy, iw, ih}, 2.5, col, 1.2);
     p.fill({mid - 0.5, iy + 1.0, 1.2, ih - 2.0}, col);
   }
+  if (!pane.split_down_btn_rect.empty()) {
+    const bool hot = inside(pane.split_down_btn_rect, last_x_, last_y_);
+    draw_icon_btn(pane.split_down_btn_rect, false, hot);
+    const Color col = hot ? theme_->text_primary : theme_->text_secondary;
+    const double iw = std::max(14.0, std::round(std::min(btn_h - 8.0, lh * 0.68)));
+    const double ih = std::max(12.0, std::round(iw * 0.86));
+    const double ix =
+        std::round(pane.split_down_btn_rect.x + (pane.split_down_btn_rect.w - iw) * 0.5);
+    const double iy =
+        std::round(pane.split_down_btn_rect.y + (pane.split_down_btn_rect.h - ih) * 0.5);
+    const double mid_y = std::round(iy + ih * 0.5);
+    p.frame_rounded({ix, iy, iw, ih}, 2.5, col, 1.2);
+    p.fill({ix + 1.0, mid_y - 0.5, iw - 2.0, 1.2}, col);
+  }
   if (!pane.close_btn_rect.empty()) {
     const bool hot = inside(pane.close_btn_rect, last_x_, last_y_);
     draw_icon_btn(pane.close_btn_rect, false, hot);
@@ -2417,6 +2437,11 @@ void Workspace::tab_mouse_down(double x, double y) {
   if (!pane->split_btn_rect.empty() && inside(pane->split_btn_rect, x, y)) {
     focus_pane(pane->id, false);
     split_focused_pane(false);
+    return;
+  }
+  if (!pane->split_down_btn_rect.empty() && inside(pane->split_down_btn_rect, x, y)) {
+    focus_pane(pane->id, false);
+    split_focused_pane(true);
     return;
   }
   if (!pane->close_btn_rect.empty() && inside(pane->close_btn_rect, x, y)) {
